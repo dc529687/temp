@@ -1,0 +1,8 @@
+{
+  "name": "temp",
+  "deploy": {
+    "install": "true",
+    "build": "true",
+    "output_directory": "public"
+  }
+}
