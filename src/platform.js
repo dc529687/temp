@@ -112,14 +112,18 @@ const authForm = $("auth-form");
 const fieldHandleWrap = $("field-handle-wrap");
 const fieldEmailWrap = $("field-email-wrap");
 const fieldPasswordWrap = $("field-password-wrap");
+const fieldConfirmWrap = $("field-confirm-wrap");
 const authHandle = $("auth-handle");
 const handleStatusEl = $("handle-status");
 const handleHintEl = $("handle-hint");
 const authEmail = $("auth-email");
 const authPassword = $("auth-password");
+const authPasswordConfirm = $("auth-password-confirm");
+const confirmHintEl = $("confirm-hint");
 const authError = $("auth-error");
 const authSwitchBtn = $("auth-switch-btn");
 const socialBtns = document.querySelectorAll("[data-social]");
+const pwToggleBtns = document.querySelectorAll("[data-toggle-pw]");
 
 function normalizeHandleInput(raw) {
   return (raw || "").trim().toLowerCase();
@@ -302,6 +306,33 @@ function renderAuth() {
   }
 }
 
+function resetPasswordVisibility() {
+  pwToggleBtns.forEach((btn) => {
+    const input = $(btn.dataset.togglePw);
+    if (input) input.type = "password";
+    btn.setAttribute("aria-label", "Show password");
+    btn.setAttribute("aria-pressed", "false");
+    btn.querySelector(".eye-open").classList.remove("hidden");
+    btn.querySelector(".eye-closed").classList.add("hidden");
+  });
+}
+
+function updateConfirmMatch() {
+  const pw = authPassword.value;
+  const cf = authPasswordConfirm.value;
+  authPasswordConfirm.classList.remove("input-ok", "input-bad");
+  confirmHintEl.className = "field-hint hidden";
+  confirmHintEl.textContent = "";
+  if (state.authMode !== "signup" || !cf) return;
+  if (pw === cf) {
+    authPasswordConfirm.classList.add("input-ok");
+  } else {
+    authPasswordConfirm.classList.add("input-bad");
+    confirmHintEl.textContent = "Passwords don't match";
+    confirmHintEl.className = "field-hint is-bad";
+  }
+}
+
 function openAuthModal(mode) {
   state.authMode = mode === "signup" || mode === "claim-handle" ? mode : "login";
   const isSignup = state.authMode === "signup";
@@ -317,12 +348,17 @@ function openAuthModal(mode) {
   fieldHandleWrap.classList.toggle("hidden", !needsHandle);
   fieldEmailWrap.classList.toggle("hidden", isClaim);
   fieldPasswordWrap.classList.toggle("hidden", isClaim);
+  fieldConfirmWrap.classList.toggle("hidden", !isSignup);
 
   authHandle.required = needsHandle;
   authEmail.required = !isClaim;
   authPassword.required = !isClaim;
+  authPasswordConfirm.required = isSignup;
   authPassword.autocomplete = isSignup ? "new-password" : "current-password";
+  if (!isSignup) authPasswordConfirm.value = "";
 
+  resetPasswordVisibility();
+  updateConfirmMatch();
   clearAuthError();
   setHandleUI("idle");
   state.checkedHandle = "";
@@ -508,6 +544,21 @@ $("btn-open-login").addEventListener("click", () => openAuthModal("login"));
 $("btn-open-signup").addEventListener("click", () => openAuthModal("signup"));
 
 authHandle.addEventListener("input", scheduleHandleCheck);
+authPassword.addEventListener("input", updateConfirmMatch);
+authPasswordConfirm.addEventListener("input", updateConfirmMatch);
+
+pwToggleBtns.forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const input = $(btn.dataset.togglePw);
+    if (!input) return;
+    const showing = input.type === "password";
+    input.type = showing ? "text" : "password";
+    btn.setAttribute("aria-label", showing ? "Hide password" : "Show password");
+    btn.setAttribute("aria-pressed", String(showing));
+    btn.querySelector(".eye-open").classList.toggle("hidden", showing);
+    btn.querySelector(".eye-closed").classList.toggle("hidden", !showing);
+  });
+});
 
 authSwitchBtn.addEventListener("click", async () => {
   if (state.authMode === "claim-handle") {
@@ -610,6 +661,11 @@ authForm.addEventListener("submit", async (e) => {
     }
 
     if (state.authMode === "signup") {
+      if (password !== authPasswordConfirm.value) {
+        updateConfirmMatch();
+        showAuthError("Passwords don't match.");
+        return;
+      }
       const handle = normalizeHandleInput(authHandle.value);
       const status =
         state.checkedHandle === handle && state.handleStatus === "available"

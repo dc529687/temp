@@ -84,6 +84,8 @@ html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:v
 .field input.input-ok{border-color:rgba(34,197,94,.65)}
 .field input.input-bad{border-color:rgba(239,68,68,.7)}
 .handle-status{position:absolute;right:10px;display:grid;place-items:center;width:18px;height:18px;pointer-events:none}
+.pw-toggle{position:absolute;right:6px;width:26px;height:26px;padding:0;border:none;border-radius:6px;background:transparent;color:var(--text-muted);cursor:pointer;display:grid;place-items:center;transition:color .12s,background .12s}
+.pw-toggle:hover{color:var(--text);background:var(--elevated)}
 .handle-status.is-ok{color:var(--play)}
 .handle-status.is-bad{color:var(--stop)}
 .handle-status.is-checking::after{content:"";width:12px;height:12px;border-radius:50%;border:2px solid var(--line-strong);border-top-color:var(--text-muted);animation:spin .7s linear infinite}
