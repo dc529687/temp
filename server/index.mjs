@@ -1,7 +1,7 @@
 /* server/index.mjs
  * Minimal Node.js HTTP server for /api routes on AWS Amplify Gen 3.
- * Powers AI-backed kid-safe username moderation (Amazon Nova Micro + Postgres cache)
- * and verified profile claiming (cannot be bypassed from the browser).
+ * Powers Amazon Nova Micro username moderation (with Postgres cache)
+ * and server-verified profile creation.
  */
 import http from "node:http";
 import { BedrockRuntimeClient, ConverseCommand } from "@aws-sdk/client-bedrock-runtime";
@@ -18,48 +18,35 @@ const BACKEND_KEY = process.env.AMPLIFY_BACKEND_PUBLISHABLE_KEY || "";
 const HANDLE_RE = /^[a-z0-9][a-z0-9_]{1,22}[a-z0-9]$/;
 
 const RESERVED = new Set([
-  "admin", "administrator", "admins", "mod", "moderator", "moderators",
-  "staff", "support", "help", "helpdesk", "official", "system", "root", "sysadmin",
-  "owner", "founder", "team", "security", "abuse", "trust", "safety", "verify", "verified",
-  "temp", "amplify", "aws", "amazon", "google", "github", "twitter", "openai", "anthropic",
-  "studio", "profile", "profiles", "user", "users", "account", "accounts", "settings",
-  "follows", "follower", "followers", "following", "game", "games", "play", "analytics",
-  "explore", "discover", "trending", "search", "home", "feed", "notifications", "messages",
-  "login", "logout", "signin", "signout", "signup", "register", "auth", "oauth", "callback",
-  "api", "rest", "rpc", "health", "status", "docs", "blog", "about", "terms", "privacy",
-  "legal", "dmca", "copyright", "report", "null", "undefined", "none", "anonymous", "guest",
-  "deleted", "banned", "suspended", "everyone", "here", "all",
+  "admin", "administrator", "mod", "moderator", "staff", "support", "official",
+  "system", "root", "owner", "security", "verify", "verified", "temp", "studio",
+  "profile", "settings", "games", "analytics", "search", "home", "login", "logout",
+  "signin", "signup", "auth", "api", "health", "about", "terms", "privacy",
+  "null", "undefined", "anonymous", "deleted", "banned",
 ]);
 
-const MODERATION_PROMPT = [
-  "You are a strict username moderator for an all-ages, kid-friendly (ages 8+) gaming platform.",
-  "Inspect the candidate username carefully for ANY inappropriate, controversial, or unsafe meaning, including:",
-  "- profanity, vulgarity, slurs, hate speech, insults, or harassment",
-  "- sexual, anatomical, or crude phrases or compounds without spaces (e.g. suckmyballs, lickmytoes, eatmybutt, sendnudes, deeznuts, bigboobs)",
-  "- disguised phonetic puns, leetspeak, letter swaps, or interleaved digits (e.g. bendover, mikehunt, hughjass, nickgurr, moelester, ligma, f1u2c3k, n1gg3r, niqqa, 69, 420, 1488)",
-  "- drugs, alcohol, vaping, self-harm, suicide, violence, gore, predators, grooming, or illegal acts",
-  "- controversial political figures, elections, ideologies, wars, extremist groups, or divisive slogans",
-  "- impersonation of staff, moderators, or platform brands",
-  "Allow ordinary kid-friendly, creative, or gaming usernames even when a harmless English word accidentally contains letters from another word (e.g. basketball_pro, butterfly_dev, button_mash, skilled_gamer, classic_gamer, cockpit_sim, trumpet_hero, grape_soda, document_dev, bob1969).",
-  "When in doubt, choose BLOCK.",
-  "Reply with ONLY a single word: ALLOW or BLOCK.",
-].join("\n");
+const STAFF_PARTS = new Set(["admin", "moderator", "official", "staff", "support", "sysadmin"]);
 
-// Clients initialized once outside request handlers for container reuse.
+const MODERATION_PROMPT =
+  "Strict all-ages (8+) username moderator. Reply ONLY ALLOW or BLOCK. " +
+  "BLOCK profanity, slurs, hate, sexual/crude phrases or compounds, phonetic puns, " +
+  "leetspeak/number tricks (69, 420, 1488), drugs/alcohol, violence, self-harm, " +
+  "predators, politics/controversy, or staff impersonation. " +
+  "ALLOW harmless words with substrings (basketball, classic, cockpit). If unsure, BLOCK.";
+
 const bedrock = new BedrockRuntimeClient({ region: REGION });
 const adminDb = BACKEND_URL
   ? createClient(BACKEND_URL, { awsCredentialsProvider: fromNodeProviderChain() })
   : null;
 
-// Simple in-memory per-IP rate limiter (25/min, 120/hr).
+// Per-IP rate limiter (25/min, 120/hr).
 const rateHits = new Map();
 function isRateLimited(ip) {
   const now = Date.now();
   const hourAgo = now - 3_600_000;
   const minAgo = now - 60_000;
   const list = (rateHits.get(ip) || []).filter((t) => t > hourAgo);
-  const recentMin = list.filter((t) => t > minAgo).length;
-  if (recentMin >= 25 || list.length >= 120) {
+  if (list.filter((t) => t > minAgo).length >= 25 || list.length >= 120) {
     rateHits.set(ip, list);
     return true;
   }
@@ -75,8 +62,7 @@ function isRateLimited(ip) {
 
 function getClientIp(req) {
   const xff = req.headers["x-forwarded-for"];
-  if (typeof xff === "string" && xff.length > 0) return xff.split(",")[0].trim();
-  return req.socket?.remoteAddress || "unknown";
+  return typeof xff === "string" && xff ? xff.split(",")[0].trim() : req.socket?.remoteAddress || "unknown";
 }
 
 function sendJson(res, status, data) {
@@ -114,23 +100,8 @@ function readJson(req, maxBytes = 1024) {
   });
 }
 
-function normalizeHandle(raw) {
-  return String(raw || "").trim().toLowerCase();
-}
-
-function isShapeValid(h) {
-  return HANDLE_RE.test(h) && !h.includes("__");
-}
-
 function isReserved(h) {
-  const stripped = h.replace(/_/g, "");
-  if (RESERVED.has(h) || RESERVED.has(stripped)) return true;
-  for (const part of h.split("_")) {
-    if (part === "admin" || part === "moderator" || part === "official" || part === "staff" || part === "support" || part === "sysadmin") {
-      return true;
-    }
-  }
-  return false;
+  return RESERVED.has(h) || RESERVED.has(h.replace(/_/g, "")) || h.split("_").some((p) => STAFF_PARTS.has(p));
 }
 
 async function moderateWithNovaMicro(handle) {
@@ -138,31 +109,20 @@ async function moderateWithNovaMicro(handle) {
     new ConverseCommand({
       modelId: MODEL_ID,
       system: [{ text: MODERATION_PROMPT }],
-      messages: [
-        {
-          role: "user",
-          content: [{ text: `Candidate username: ${handle}` }],
-        },
-      ],
-      inferenceConfig: {
-        maxTokens: 4,
-        temperature: 0,
-      },
+      messages: [{ role: "user", content: [{ text: handle }] }],
+      inferenceConfig: { maxTokens: 4, temperature: 0 },
     })
   );
-  const raw = out.output?.message?.content?.[0]?.text || "";
-  const verdict = raw.trim().toUpperCase().replace(/[^A-Z]/g, "");
-  // Fail-closed: only exact ALLOW passes.
+  const verdict = (out.output?.message?.content?.[0]?.text || "").trim().toUpperCase().replace(/[^A-Z]/g, "");
   return verdict === "ALLOW";
 }
 
 async function reviewHandle(raw) {
-  const handle = normalizeHandle(raw);
-  if (!isShapeValid(handle)) return { handle, status: "invalid" };
+  const handle = String(raw || "").trim().toLowerCase();
+  if (!HANDLE_RE.test(handle) || handle.includes("__")) return { handle, status: "invalid" };
   if (isReserved(handle)) return { handle, status: "blocked" };
   if (!adminDb) return { handle, status: "error" };
 
-  // 1. Check availability in profiles first (free, fast)
   const { data: taken, error: takenErr } = await adminDb
     .from("profiles")
     .select("id")
@@ -174,7 +134,6 @@ async function reviewHandle(raw) {
   }
   if (taken) return { handle, status: "taken" };
 
-  // 2. Check cached AI moderation verdict (free, fast)
   const { data: cached, error: cacheErr } = await adminDb
     .from("handle_reviews")
     .select("allowed")
@@ -184,7 +143,6 @@ async function reviewHandle(raw) {
     return { handle, status: cached.allowed ? "available" : "blocked" };
   }
 
-  // 3. Call Amazon Nova Micro and cache the verdict
   try {
     const allowed = await moderateWithNovaMicro(handle);
     await adminDb
@@ -203,17 +161,13 @@ async function verifyBearerUser(req) {
   const token = auth.slice(7).trim();
   if (!token) return null;
 
-  const userClient = createClient(BACKEND_URL, BACKEND_KEY, {
-    webTokenProvider: () => token,
-  });
+  const userClient = createClient(BACKEND_URL, BACKEND_KEY, { webTokenProvider: () => token });
   const { data, error } = await userClient.rpc("whoami");
-  if (error || typeof data !== "string" || !data) return null;
-  return data;
+  return !error && typeof data === "string" && data ? data : null;
 }
 
 function isSameOriginIfPresent(req) {
-  const origin = req.headers.origin;
-  const host = req.headers.host;
+  const { origin, host } = req.headers;
   if (!origin || !host) return true;
   try {
     return new URL(origin).host === host;
@@ -223,13 +177,11 @@ function isSameOriginIfPresent(req) {
 }
 
 const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
-  const pathname = url.pathname;
+  const { pathname } = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
 
   if (req.method === "GET" && pathname === "/api/health") {
     return sendJson(res, 200, { ok: true, region: REGION, model: MODEL_ID });
   }
-
   if (!isSameOriginIfPresent(req)) {
     return sendJson(res, 403, { error: "Origin not allowed." });
   }
@@ -239,12 +191,11 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 429, { status: "rate_limited", error: "Slow down and try again in a moment." });
     }
     try {
-      const body = await readJson(req);
-      const result = await reviewHandle(body.candidate);
-      if (result.status === "error") {
-        return sendJson(res, 503, { status: "error", error: "Could not check username right now." });
-      }
-      return sendJson(res, 200, { status: result.status });
+      const { candidate } = await readJson(req);
+      const { status } = await reviewHandle(candidate);
+      return status === "error"
+        ? sendJson(res, 503, { status: "error", error: "Could not check username right now." })
+        : sendJson(res, 200, { status });
     } catch (err) {
       return sendJson(res, 400, { status: "invalid", error: err.message });
     }
@@ -254,38 +205,24 @@ const server = http.createServer(async (req, res) => {
     if (isRateLimited(getClientIp(req))) {
       return sendJson(res, 429, { error: "Too many requests. Try again in a moment." });
     }
-    if (!adminDb) {
-      return sendJson(res, 503, { error: "Backend not configured." });
-    }
+    if (!adminDb) return sendJson(res, 503, { error: "Backend not configured." });
     try {
       const userId = await verifyBearerUser(req);
-      if (!userId) {
-        return sendJson(res, 401, { error: "Sign in required." });
-      }
+      if (!userId) return sendJson(res, 401, { error: "Sign in required." });
 
       const { data: existing } = await adminDb
         .from("profiles")
         .select("id, handle, display_name, bio")
         .eq("id", userId)
         .maybeSingle();
-      if (existing) {
-        return sendJson(res, 200, { profile: existing });
-      }
+      if (existing) return sendJson(res, 200, { profile: existing });
 
-      const body = await readJson(req);
-      const result = await reviewHandle(body.handle);
-      if (result.status === "taken") {
-        return sendJson(res, 409, { status: "taken", error: "That username is already taken." });
-      }
-      if (result.status === "blocked") {
-        return sendJson(res, 400, { status: "blocked", error: "That username isn't allowed." });
-      }
-      if (result.status === "invalid") {
-        return sendJson(res, 400, { status: "invalid", error: "Use 3-24 lowercase letters, numbers, or single underscores." });
-      }
-      if (result.status !== "available") {
-        return sendJson(res, 503, { status: "error", error: "Could not verify username right now. Try again in a moment." });
-      }
+      const { handle } = await readJson(req);
+      const result = await reviewHandle(handle);
+      if (result.status === "taken") return sendJson(res, 409, { status: "taken", error: "That username is already taken." });
+      if (result.status === "blocked") return sendJson(res, 400, { status: "blocked", error: "That username isn't allowed." });
+      if (result.status === "invalid") return sendJson(res, 400, { status: "invalid", error: "Use 3-24 lowercase letters, numbers, or single underscores." });
+      if (result.status !== "available") return sendJson(res, 503, { status: "error", error: "Could not verify username right now. Try again in a moment." });
 
       const { data: created, error: insErr } = await adminDb
         .from("profiles")

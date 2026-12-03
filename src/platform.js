@@ -162,8 +162,6 @@ function friendlyAuthError(err, provider) {
   if (code === "USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL") return "That email already has an account.";
   if (code === "PASSWORD_TOO_SHORT") return "Password must be at least 8 characters.";
   if (code === "WRITE_CONFLICT") return "That username is already taken.";
-  if (msg.includes("HANDLE_NOT_ALLOWED")) return "That username isn't allowed.";
-  if (msg.includes("HANDLE_INVALID")) return "Use 3–24 lowercase letters, numbers, or single underscores.";
   if (err.status === 0) return "Cannot reach the server right now. Try again in a moment.";
   return msg || "Could not complete request.";
 }
