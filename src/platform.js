@@ -90,6 +90,8 @@ const viewStudio = $("view-studio");
 
 const btnHome = $("btn-home");
 const searchForm = $("search-form");
+const searchInput = $("search-input");
+const searchClear = $("search-clear");
 const authOut = $("auth-out");
 const authIn = $("auth-in");
 const btnHeaderProfile = $("btn-header-profile");
@@ -511,6 +513,16 @@ $("btn-back-profile").addEventListener("click", () => setView("profile"));
 searchForm.addEventListener("submit", (e) => {
   e.preventDefault();
   setView("home");
+});
+
+searchInput.addEventListener("input", () => {
+  searchClear.classList.toggle("hidden", !searchInput.value);
+});
+
+searchClear.addEventListener("click", () => {
+  searchInput.value = "";
+  searchClear.classList.add("hidden");
+  searchInput.focus();
 });
 
 document.querySelectorAll(".sub-tab").forEach((btn) => {
