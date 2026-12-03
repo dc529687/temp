@@ -4,6 +4,58 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title></title>
+    <link rel="stylesheet" href="./styles.css" />
   </head>
-  <body></body>
+  <body>
+    <div class="app-shell">
+      <header class="site-header"></header>
+      <div class="layout">
+        <aside id="chat-pane" class="chat-pane">
+          <div id="chat-feed" class="chat-feed"></div>
+          <div class="chat-input-wrap">
+            <form id="chat-form" class="chat-box">
+              <textarea id="chat-input" class="chat-input" rows="1"></textarea>
+              <div class="chat-bar">
+                <div class="model-wrap">
+                  <button id="model-btn" class="model-select" type="button" aria-expanded="false" aria-haspopup="listbox">
+                    <span id="model-label">Amazon Ergo 1.0</span>
+                    <svg class="model-chevron" width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                      <path d="M4 6L8 10L12 6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+                    </svg>
+                  </button>
+                  <div id="model-menu" class="model-menu hidden" role="listbox">
+                    <button type="button" class="model-option active" data-model="us.amazon.ergo-1.0" role="option" aria-selected="true">Amazon Ergo 1.0</button>
+                    <button type="button" class="model-option" data-model="amazon.nova-pro-v1:0" role="option" aria-selected="false">Amazon Nova Pro</button>
+                    <button type="button" class="model-option" data-model="amazon.nova-lite-v1:0" role="option" aria-selected="false">Amazon Nova Lite</button>
+                  </div>
+                </div>
+                <button id="chat-send" class="chat-send" type="submit" aria-label="Send">
+                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                    <path d="M3 8H13M9 4L13 8L9 12" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
+                </button>
+              </div>
+            </form>
+          </div>
+        </aside>
+
+        <div id="split-v" class="splitter splitter-v"></div>
+
+        <main id="workspace-pane" class="workspace-pane">
+          <section id="preview-pane" class="preview-pane"></section>
+          <div class="play-bar">
+            <button id="play-btn" class="play-btn" type="button" aria-label="Play">
+              <svg width="22" height="22" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M4.5 2.75L13 8L4.5 13.25V2.75Z" fill="currentColor" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" />
+              </svg>
+            </button>
+          </div>
+          <div id="split-h" class="splitter splitter-h"></div>
+          <section id="bottom-pane" class="bottom-pane"></section>
+        </main>
+      </div>
+    </div>
+
+    <script src="./builder.js"></script>
+  </body>
 </html>
