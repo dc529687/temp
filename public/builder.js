@@ -11,6 +11,10 @@
   const bottomPane = document.getElementById("bottom-pane");
   const splitV = document.getElementById("split-v");
   const splitH = document.getElementById("split-h");
+  const playBtn = document.getElementById("play-btn");
+  const iconPlay = document.getElementById("icon-play");
+  const iconStop = document.getElementById("icon-stop");
+  let isPlaying = false;
 
   // Drag dividers
   function wireDrag(handle, onMove) {
@@ -95,5 +99,15 @@
       modelMenu.classList.add("hidden");
       modelBtn.setAttribute("aria-expanded", "false");
     }
+  });
+
+  // Play / Stop square toggle
+  playBtn.addEventListener("click", () => {
+    isPlaying = !isPlaying;
+    playBtn.classList.toggle("is-playing", isPlaying);
+    playBtn.setAttribute("aria-label", isPlaying ? "Stop" : "Play");
+    playBtn.setAttribute("aria-pressed", String(isPlaying));
+    iconPlay.classList.toggle("hidden", isPlaying);
+    iconStop.classList.toggle("hidden", !isPlaying);
   });
 })();
