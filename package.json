@@ -3,6 +3,6 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "node scripts/build.mjs"
+    "build": "node scripts/build.mjs && npx @aws-amplifygen3/adapter-nodejs build --entrypoint server/index.mjs --route /api --static-dir public"
   }
 }

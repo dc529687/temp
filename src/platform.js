@@ -212,35 +212,40 @@ async function runHandleCheck(candidate) {
 
   setHandleUI("checking");
   try {
-    const backend = await getBackend();
-    if (!backend) {
-      if (seq === handleSeq) setHandleUI("idle");
-      return "idle";
-    }
-    const { data, error } = await backend.rpc("check_handle", { candidate });
+    const res = await fetch("/api/check-handle", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ candidate }),
+    });
+    const body = await res.json().catch(() => ({}));
     if (seq !== handleSeq) return state.handleStatus;
-    if (error) {
-      setHandleUI("idle");
-      return "idle";
+    if (res.status === 429) {
+      setHandleUI("invalid", "Too many checks — pause a moment");
+      return "rate_limited";
     }
+    const status = body.status;
     state.checkedHandle = candidate;
-    if (data === "available") {
+    if (status === "available") {
       setHandleUI("available", "Available");
       return "available";
     }
-    if (data === "taken") {
+    if (status === "taken") {
       setHandleUI("taken", "Already taken");
       return "taken";
     }
-    if (data === "blocked") {
+    if (status === "blocked") {
       setHandleUI("blocked", "That username isn't allowed");
       return "blocked";
     }
-    setHandleUI("invalid", "3–24 lowercase letters, numbers, or _");
-    return "invalid";
+    if (status === "invalid") {
+      setHandleUI("invalid", "3–24 lowercase letters, numbers, or _");
+      return "invalid";
+    }
+    setHandleUI("idle");
+    return "error";
   } catch (_) {
     if (seq === handleSeq) setHandleUI("idle");
-    return "idle";
+    return "error";
   }
 }
 
@@ -262,7 +267,7 @@ function scheduleHandleCheck() {
     return;
   }
   setHandleUI("checking");
-  handleTimer = setTimeout(() => runHandleCheck(clean), 250);
+  handleTimer = setTimeout(() => runHandleCheck(clean), 450);
 }
 
 // ---------- Views & Modals ----------
@@ -351,14 +356,24 @@ async function fetchProfile(backend, userId) {
   return !error && data ? data : null;
 }
 
-async function createProfile(backend, user, handle) {
-  const { data, error } = await backend
-    .from("profiles")
-    .insert({ id: user.id, handle, display_name: handle })
-    .select("id, handle, display_name, bio")
-    .single();
-  if (error) throw error;
-  return data;
+async function createProfile(backend, _user, handle) {
+  const { data: sessionData } = await backend.auth.getSession();
+  const token = sessionData && sessionData.session ? sessionData.session.access_token : "";
+  if (!token) throw new Error("Could not verify your sign-in session. Try again.");
+
+  const res = await fetch("/api/claim-handle", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ handle }),
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok || !body.profile) {
+    throw new Error(body.error || "Could not reserve username.");
+  }
+  return body.profile;
 }
 
 async function refreshFollowCounts() {
@@ -548,6 +563,14 @@ socialBtns.forEach((btn) => {
   });
 });
 
+function handleStatusMessage(status) {
+  if (status === "taken") return "That username is already taken.";
+  if (status === "blocked") return "That username isn't allowed.";
+  if (status === "rate_limited") return "Too many checks. Wait a moment and try again.";
+  if (status === "error") return "Could not verify username right now. Try again in a moment.";
+  return "Use 3–24 lowercase letters, numbers, or single underscores.";
+}
+
 authForm.addEventListener("submit", async (e) => {
   e.preventDefault();
   clearAuthError();
@@ -567,13 +590,7 @@ authForm.addEventListener("submit", async (e) => {
           ? "available"
           : await runHandleCheck(handle);
       if (status !== "available") {
-        showAuthError(
-          status === "taken"
-            ? "That username is already taken."
-            : status === "blocked"
-              ? "That username isn't allowed."
-              : "Use 3–24 lowercase letters, numbers, or single underscores."
-        );
+        showAuthError(handleStatusMessage(status));
         return;
       }
       state.profile = await createProfile(backend, state.user, handle);
@@ -601,13 +618,7 @@ authForm.addEventListener("submit", async (e) => {
           ? "available"
           : await runHandleCheck(handle);
       if (status !== "available") {
-        showAuthError(
-          status === "taken"
-            ? "That username is already taken."
-            : status === "blocked"
-              ? "That username isn't allowed."
-              : "Use 3–24 lowercase letters, numbers, or single underscores."
-        );
+        showAuthError(handleStatusMessage(status));
         return;
       }
 

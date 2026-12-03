@@ -1,9 +1,9 @@
 {
   "name": "temp",
   "deploy": {
-    "install": "npm install @aws-amplifygen3/backend-client-js esbuild --no-audit --no-fund",
+    "install": "npm install @aws-amplifygen3/backend-client-js @aws-amplifygen3/adapter-nodejs @aws-sdk/client-bedrock-runtime @aws-sdk/credential-providers esbuild --no-audit --no-fund",
     "build": "npm run build",
-    "output_directory": "public"
+    "output_directory": ".amplify"
   },
   "backend": {}
 }
