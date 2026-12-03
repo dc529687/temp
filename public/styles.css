@@ -68,10 +68,29 @@ html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:v
 .modal-head h2{margin:0;font-size:17px;font-weight:600}
 .icon-close{border:none;background:transparent;color:var(--text-muted);font-size:20px;line-height:1;cursor:pointer;padding:2px 6px;border-radius:6px}
 .icon-close:hover{color:var(--text);background:var(--elevated)}
+.social-wrap{margin-bottom:14px}
+.social-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.social-btn{height:38px;display:inline-flex;align-items:center;justify-content:center;gap:7px;padding:0 10px;border-radius:8px;border:1px solid var(--line-strong);background:var(--stage);color:var(--text);font:inherit;font-size:13px;font-weight:500;cursor:pointer;transition:background .12s,border-color .12s,opacity .12s}
+.social-btn:hover{background:var(--elevated);border-color:#4a5368}
+.social-btn:disabled{opacity:.5;cursor:not-allowed}
+.auth-divider{display:flex;align-items:center;gap:10px;margin-top:14px;color:var(--text-muted);font-size:12px}
+.auth-divider::before,.auth-divider::after{content:"";flex:1;height:1px;background:var(--line)}
 .modal-form{display:flex;flex-direction:column;gap:12px}
 .field{display:flex;flex-direction:column;gap:5px}
 .field label{font-size:12px;color:var(--text-muted)}
-.field input{width:100%;padding:9px 10px;border-radius:8px;border:1px solid var(--line-strong);background:var(--stage);color:var(--text);font:inherit;font-size:14px;outline:none}
+.field input{width:100%;padding:9px 10px;border-radius:8px;border:1px solid var(--line-strong);background:var(--stage);color:var(--text);font:inherit;font-size:14px;outline:none;transition:border-color .14s}
+.input-status-wrap{position:relative;display:flex;align-items:center}
+.input-status-wrap input{padding-right:34px}
+.field input.input-ok{border-color:rgba(34,197,94,.65)}
+.field input.input-bad{border-color:rgba(239,68,68,.7)}
+.handle-status{position:absolute;right:10px;display:grid;place-items:center;width:18px;height:18px;pointer-events:none}
+.handle-status.is-ok{color:var(--play)}
+.handle-status.is-bad{color:var(--stop)}
+.handle-status.is-checking::after{content:"";width:12px;height:12px;border-radius:50%;border:2px solid var(--line-strong);border-top-color:var(--text-muted);animation:spin .7s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+.field-hint{margin:0;font-size:12px;color:var(--text-muted)}
+.field-hint.is-ok{color:var(--play)}
+.field-hint.is-bad{color:var(--stop)}
 .form-error{margin:0;font-size:12px;color:var(--stop)}
 .modal-foot{margin-top:14px;padding-top:12px;border-top:1px solid var(--line);display:flex;justify-content:center}
 .link-btn{border:none;background:transparent;color:var(--text-muted);font:inherit;font-size:12px;cursor:pointer}

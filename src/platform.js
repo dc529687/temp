@@ -1,8 +1,17 @@
 /* src/platform.js
- * Role: Ultra-lean shell for navigation, auth modal, profile, and follows.
- * Lazy-loads ./backend.js (AWS auth/database) and Studio assets only when needed.
+ * Role: Ultra-lean shell for navigation, email + social auth (Google, GitHub, X),
+ * live username moderation & check/X availability, profile, and follows.
+ * Lazy-loads ./backend.js and Studio assets only when needed.
  */
 const SESSION_FLAG = "has_session";
+const OAUTH_PENDING = "oauth_pending";
+const HANDLE_RE = /^[a-z0-9][a-z0-9_]{1,22}[a-z0-9]$/;
+const PROVIDER_NAMES = { google: "Google", github: "GitHub", twitter: "X" };
+
+const ICON_CHECK =
+  '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-label="Available"><path d="M3.2 8.4L6.4 11.6L12.8 4.8" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const ICON_X =
+  '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-label="Unavailable"><path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
 
 let backendPromise = null;
 function getBackend() {
@@ -46,6 +55,15 @@ function hasSavedSession() {
   return false;
 }
 
+function hasAuthCallback() {
+  try {
+    const p = new URLSearchParams(location.search);
+    if (p.has("amplifygen3_code") || p.has("amplifygen3_resume") || p.has("error")) return true;
+    if (sessionStorage.getItem(OAUTH_PENDING) === "1") return true;
+  } catch (_) {}
+  return false;
+}
+
 function markSession(active) {
   try {
     if (active) localStorage.setItem(SESSION_FLAG, "1");
@@ -57,9 +75,11 @@ const state = {
   view: "home",
   profileTab: "games",
   followMode: "followers",
-  authMode: "login",
+  authMode: "login", // "login" | "signup" | "claim-handle"
   user: null,
   profile: null,
+  handleStatus: "idle", // "idle" | "checking" | "available" | "taken" | "blocked" | "invalid"
+  checkedHandle: "",
 };
 
 const $ = (id) => document.getElementById(id);
@@ -85,17 +105,39 @@ const followList = $("follow-list");
 
 const authModal = $("auth-modal");
 const authTitle = $("auth-title");
+const authCloseBtn = $("auth-close-btn");
+const socialAuthWrap = $("social-auth-wrap");
 const authSubmit = $("auth-submit");
 const authForm = $("auth-form");
 const fieldHandleWrap = $("field-handle-wrap");
+const fieldEmailWrap = $("field-email-wrap");
+const fieldPasswordWrap = $("field-password-wrap");
 const authHandle = $("auth-handle");
+const handleStatusEl = $("handle-status");
+const handleHintEl = $("handle-hint");
 const authEmail = $("auth-email");
 const authPassword = $("auth-password");
 const authError = $("auth-error");
 const authSwitchBtn = $("auth-switch-btn");
+const socialBtns = document.querySelectorAll("[data-social]");
 
-function cleanHandle(raw) {
-  return (raw || "").trim().toLowerCase().replace(/[^a-z0-9_]/g, "");
+function normalizeHandleInput(raw) {
+  return (raw || "").trim().toLowerCase();
+}
+
+function isHandleShapeValid(h) {
+  return HANDLE_RE.test(h) && !h.includes("__");
+}
+
+function suggestHandle(user) {
+  const seed = (user && (user.name || (user.email || "").split("@")[0])) || "";
+  const cleaned = seed
+    .toLowerCase()
+    .replace(/[^a-z0-9_]+/g, "_")
+    .replace(/_+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 24);
+  return isHandleShapeValid(cleaned) ? cleaned : "";
 }
 
 function showAuthError(msg) {
@@ -108,20 +150,129 @@ function clearAuthError() {
   authError.classList.add("hidden");
 }
 
-function friendlyAuthError(err) {
+function friendlyAuthError(err, provider) {
   if (!err) return "Something went wrong. Try again.";
   const code = err.code || "";
+  const msg = String(err.message || "");
+  if (code === "PROVIDER_NOT_FOUND") {
+    const label = PROVIDER_NAMES[provider] || "This sign-in provider";
+    return `${label} sign-in isn't enabled yet.`;
+  }
   if (code === "INVALID_EMAIL_OR_PASSWORD") return "Wrong email or password.";
   if (code === "USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL") return "That email already has an account.";
   if (code === "PASSWORD_TOO_SHORT") return "Password must be at least 8 characters.";
   if (code === "WRITE_CONFLICT") return "That username is already taken.";
+  if (msg.includes("HANDLE_NOT_ALLOWED")) return "That username isn't allowed.";
+  if (msg.includes("HANDLE_INVALID")) return "Use 3–24 lowercase letters, numbers, or single underscores.";
   if (err.status === 0) return "Cannot reach the server right now. Try again in a moment.";
-  return err.message || "Could not complete request.";
+  return msg || "Could not complete request.";
 }
 
+// ---------- Live Username Check / X ----------
+let handleTimer = null;
+let handleSeq = 0;
+
+function setHandleUI(status, hintText) {
+  state.handleStatus = status;
+  authHandle.classList.remove("input-ok", "input-bad");
+  handleStatusEl.className = "handle-status";
+  handleStatusEl.innerHTML = "";
+  handleHintEl.className = "field-hint hidden";
+  handleHintEl.textContent = "";
+
+  if (status === "checking") {
+    handleStatusEl.classList.add("is-checking");
+  } else if (status === "available") {
+    authHandle.classList.add("input-ok");
+    handleStatusEl.classList.add("is-ok");
+    handleStatusEl.innerHTML = ICON_CHECK;
+    handleHintEl.textContent = hintText || "Available";
+    handleHintEl.className = "field-hint is-ok";
+  } else if (status === "taken" || status === "blocked" || status === "invalid") {
+    authHandle.classList.add("input-bad");
+    handleStatusEl.classList.add("is-bad");
+    handleStatusEl.innerHTML = ICON_X;
+    handleHintEl.textContent = hintText || "Not available";
+    handleHintEl.className = "field-hint is-bad";
+  }
+}
+
+async function runHandleCheck(candidate) {
+  const seq = ++handleSeq;
+  if (!candidate) {
+    state.checkedHandle = "";
+    setHandleUI("idle");
+    return "idle";
+  }
+  if (!isHandleShapeValid(candidate)) {
+    state.checkedHandle = candidate;
+    setHandleUI("invalid", "3–24 lowercase letters, numbers, or _ (no edges/double _)");
+    return "invalid";
+  }
+
+  setHandleUI("checking");
+  try {
+    const backend = await getBackend();
+    if (!backend) {
+      if (seq === handleSeq) setHandleUI("idle");
+      return "idle";
+    }
+    const { data, error } = await backend.rpc("check_handle", { candidate });
+    if (seq !== handleSeq) return state.handleStatus;
+    if (error) {
+      setHandleUI("idle");
+      return "idle";
+    }
+    state.checkedHandle = candidate;
+    if (data === "available") {
+      setHandleUI("available", "Available");
+      return "available";
+    }
+    if (data === "taken") {
+      setHandleUI("taken", "Already taken");
+      return "taken";
+    }
+    if (data === "blocked") {
+      setHandleUI("blocked", "That username isn't allowed");
+      return "blocked";
+    }
+    setHandleUI("invalid", "3–24 lowercase letters, numbers, or _");
+    return "invalid";
+  } catch (_) {
+    if (seq === handleSeq) setHandleUI("idle");
+    return "idle";
+  }
+}
+
+function scheduleHandleCheck() {
+  clearTimeout(handleTimer);
+  const raw = authHandle.value;
+  const clean = normalizeHandleInput(raw);
+  if (raw !== clean) authHandle.value = clean;
+  if (!clean) {
+    handleSeq++;
+    state.checkedHandle = "";
+    setHandleUI("idle");
+    return;
+  }
+  if (!isHandleShapeValid(clean)) {
+    handleSeq++;
+    state.checkedHandle = clean;
+    setHandleUI("invalid", "3–24 lowercase letters, numbers, or _ (no edges/double _)");
+    return;
+  }
+  setHandleUI("checking");
+  handleTimer = setTimeout(() => runHandleCheck(clean), 250);
+}
+
+// ---------- Views & Modals ----------
 async function setView(nextView) {
   if ((nextView === "profile" || nextView === "follows" || nextView === "studio") && !state.user) {
     openAuthModal("login");
+    return;
+  }
+  if ((nextView === "profile" || nextView === "follows" || nextView === "studio") && state.user && !state.profile) {
+    openAuthModal("claim-handle");
     return;
   }
   if (nextView === "studio") await ensureStudio();
@@ -149,47 +300,65 @@ function renderAuth() {
 }
 
 function openAuthModal(mode) {
-  state.authMode = mode === "signup" ? "signup" : "login";
+  state.authMode = mode === "signup" || mode === "claim-handle" ? mode : "login";
   const isSignup = state.authMode === "signup";
-  authTitle.textContent = isSignup ? "Sign up" : "Log in";
-  authSubmit.textContent = isSignup ? "Sign up" : "Log in";
-  authSwitchBtn.textContent = isSignup ? "Log in" : "Sign up";
-  fieldHandleWrap.classList.toggle("hidden", !isSignup);
-  authHandle.required = isSignup;
+  const isClaim = state.authMode === "claim-handle";
+  const needsHandle = isSignup || isClaim;
+
+  authTitle.textContent = isClaim ? "Choose username" : isSignup ? "Sign up" : "Log in";
+  authSubmit.textContent = isClaim ? "Continue" : isSignup ? "Sign up" : "Log in";
+  authSwitchBtn.textContent = isClaim ? "Sign out" : isSignup ? "Log in" : "Sign up";
+
+  authCloseBtn.classList.toggle("hidden", isClaim);
+  socialAuthWrap.classList.toggle("hidden", isClaim);
+  fieldHandleWrap.classList.toggle("hidden", !needsHandle);
+  fieldEmailWrap.classList.toggle("hidden", isClaim);
+  fieldPasswordWrap.classList.toggle("hidden", isClaim);
+
+  authHandle.required = needsHandle;
+  authEmail.required = !isClaim;
+  authPassword.required = !isClaim;
   authPassword.autocomplete = isSignup ? "new-password" : "current-password";
+
   clearAuthError();
+  setHandleUI("idle");
+  state.checkedHandle = "";
   authModal.classList.remove("hidden");
-  (isSignup ? authHandle : authEmail).focus();
-  // Warm up backend client while user types
+
+  // Warm up backend client while user types or clicks social button
   getBackend().catch(() => {});
+
+  if (isClaim) {
+    const suggested = suggestHandle(state.user);
+    authHandle.value = suggested;
+    authHandle.focus();
+    if (suggested) runHandleCheck(suggested);
+  } else if (isSignup) {
+    authHandle.focus();
+    if (authHandle.value) scheduleHandleCheck();
+  } else {
+    authEmail.focus();
+  }
 }
 
 // ---------- Cloud Profile & Follow Queries ----------
-async function ensureProfile(backend, user, preferredHandle) {
-  if (!backend) return null;
-  const { data: existing, error: readErr } = await backend
+async function fetchProfile(backend, userId) {
+  const { data, error } = await backend
     .from("profiles")
     .select("id, handle, display_name, bio")
-    .eq("id", user.id)
+    .eq("id", userId)
     .maybeSingle();
+  return !error && data ? data : null;
+}
 
-  if (!readErr && existing) return existing;
-
-  let base = cleanHandle(preferredHandle || user.name || (user.email || "").split("@")[0]);
-  if (base.length < 3) base = `user_${base || "new"}`;
-  base = base.slice(0, 20);
-
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const candidate = attempt === 0 ? base : `${base.slice(0, 18)}_${Math.floor(100 + Math.random() * 900)}`;
-    const { data: created, error: insErr } = await backend
-      .from("profiles")
-      .insert({ id: user.id, handle: candidate, display_name: candidate })
-      .select("id, handle, display_name, bio")
-      .single();
-    if (!insErr && created) return created;
-    if (insErr && insErr.code !== "WRITE_CONFLICT") throw insErr;
-  }
-  return null;
+async function createProfile(backend, user, handle) {
+  const { data, error } = await backend
+    .from("profiles")
+    .insert({ id: user.id, handle, display_name: handle })
+    .select("id, handle, display_name, bio")
+    .single();
+  if (error) throw error;
+  return data;
 }
 
 async function refreshFollowCounts() {
@@ -248,25 +417,39 @@ async function loadFollowList() {
 }
 
 async function restoreSession() {
+  try {
+    sessionStorage.removeItem(OAUTH_PENDING);
+  } catch (_) {}
+
   const backend = await getBackend().catch(() => null);
   if (!backend) return;
+
   const { data } = await backend.auth.getSession();
   const user = data && data.session ? data.session.user : null;
+
   if (!user) {
     markSession(false);
     state.user = null;
     state.profile = null;
     renderAuth();
+    const redir = backend.auth.getRedirectResult ? backend.auth.getRedirectResult() : null;
+    if (redir && redir.error) {
+      openAuthModal("login");
+      showAuthError(friendlyAuthError(redir.error));
+    }
     return;
   }
+
   markSession(true);
   state.user = user;
-  try {
-    state.profile = await ensureProfile(backend, user);
-  } catch (_) {
-    state.profile = { id: user.id, handle: cleanHandle(user.name) || "user", display_name: "", bio: "" };
-  }
+  state.profile = await fetchProfile(backend, user.id);
   renderAuth();
+
+  if (!state.profile) {
+    // First-time social sign-in: require choosing a moderated, available username
+    openAuthModal("claim-handle");
+    return;
+  }
   if (state.view === "profile") refreshFollowCounts();
 }
 
@@ -310,22 +493,64 @@ document.querySelectorAll("[data-follow-tab]").forEach((btn) => {
 
 $("btn-open-login").addEventListener("click", () => openAuthModal("login"));
 $("btn-open-signup").addEventListener("click", () => openAuthModal("signup"));
-authSwitchBtn.addEventListener("click", () => openAuthModal(state.authMode === "login" ? "signup" : "login"));
+
+authHandle.addEventListener("input", scheduleHandleCheck);
+
+authSwitchBtn.addEventListener("click", async () => {
+  if (state.authMode === "claim-handle") {
+    const backend = await getBackend().catch(() => null);
+    if (backend) await backend.auth.signOut().catch(() => {});
+    markSession(false);
+    state.user = null;
+    state.profile = null;
+    authModal.classList.add("hidden");
+    renderAuth();
+    setView("home");
+    return;
+  }
+  openAuthModal(state.authMode === "login" ? "signup" : "login");
+});
+
+socialBtns.forEach((btn) => {
+  btn.addEventListener("click", async () => {
+    const provider = btn.dataset.social;
+    clearAuthError();
+    socialBtns.forEach((b) => (b.disabled = true));
+    try {
+      const backend = await getBackend();
+      if (!backend) {
+        showAuthError("Backend not connected in this preview.");
+        return;
+      }
+      try {
+        sessionStorage.setItem(OAUTH_PENDING, "1");
+      } catch (_) {}
+      const { data, error } = await backend.auth.signIn.social({
+        provider,
+        callbackURL: `${location.origin}/`,
+      });
+      if (error || !data || !data.url) {
+        try {
+          sessionStorage.removeItem(OAUTH_PENDING);
+        } catch (_) {}
+        showAuthError(friendlyAuthError(error || { code: "PROVIDER_NOT_FOUND" }, provider));
+        return;
+      }
+      window.location.assign(data.url);
+    } catch (err) {
+      try {
+        sessionStorage.removeItem(OAUTH_PENDING);
+      } catch (_) {}
+      showAuthError(friendlyAuthError(err, provider));
+    } finally {
+      socialBtns.forEach((b) => (b.disabled = false));
+    }
+  });
+});
 
 authForm.addEventListener("submit", async (e) => {
   e.preventDefault();
   clearAuthError();
-
-  const email = authEmail.value.trim();
-  const password = authPassword.value;
-  if (!email) {
-    showAuthError("Enter a valid email address.");
-    return;
-  }
-  if (password.length < 8) {
-    showAuthError("Password must be at least 8 characters.");
-    return;
-  }
 
   authSubmit.disabled = true;
   try {
@@ -335,21 +560,57 @@ authForm.addEventListener("submit", async (e) => {
       return;
     }
 
+    if (state.authMode === "claim-handle") {
+      const handle = normalizeHandleInput(authHandle.value);
+      const status =
+        state.checkedHandle === handle && state.handleStatus === "available"
+          ? "available"
+          : await runHandleCheck(handle);
+      if (status !== "available") {
+        showAuthError(
+          status === "taken"
+            ? "That username is already taken."
+            : status === "blocked"
+              ? "That username isn't allowed."
+              : "Use 3–24 lowercase letters, numbers, or single underscores."
+        );
+        return;
+      }
+      state.profile = await createProfile(backend, state.user, handle);
+      authForm.reset();
+      authModal.classList.add("hidden");
+      renderAuth();
+      return;
+    }
+
+    const email = authEmail.value.trim();
+    const password = authPassword.value;
+    if (!email) {
+      showAuthError("Enter a valid email address.");
+      return;
+    }
+    if (password.length < 8) {
+      showAuthError("Password must be at least 8 characters.");
+      return;
+    }
+
     if (state.authMode === "signup") {
-      const handle = cleanHandle(authHandle.value);
-      if (handle.length < 3 || handle.length > 24) {
-        showAuthError("Username must be 3–24 lowercase letters, numbers, or underscores.");
+      const handle = normalizeHandleInput(authHandle.value);
+      const status =
+        state.checkedHandle === handle && state.handleStatus === "available"
+          ? "available"
+          : await runHandleCheck(handle);
+      if (status !== "available") {
+        showAuthError(
+          status === "taken"
+            ? "That username is already taken."
+            : status === "blocked"
+              ? "That username isn't allowed."
+              : "Use 3–24 lowercase letters, numbers, or single underscores."
+        );
         return;
       }
-      const { data: taken } = await backend
-        .from("profiles")
-        .select("id")
-        .eq("handle", handle)
-        .maybeSingle();
-      if (taken) {
-        showAuthError("That username is already taken.");
-        return;
-      }
+
       const { data, error } = await backend.auth.signUp.email({ email, password, name: handle });
       if (error) {
         showAuthError(friendlyAuthError(error));
@@ -365,7 +626,7 @@ authForm.addEventListener("submit", async (e) => {
       }
       markSession(true);
       state.user = user;
-      state.profile = await ensureProfile(backend, user, handle);
+      state.profile = await createProfile(backend, user, handle);
     } else {
       const { data, error } = await backend.auth.signIn.email({ email, password });
       if (error) {
@@ -379,13 +640,19 @@ authForm.addEventListener("submit", async (e) => {
       }
       markSession(true);
       state.user = user;
-      state.profile = await ensureProfile(backend, user);
+      state.profile = await fetchProfile(backend, user.id);
+      if (!state.profile) {
+        authForm.reset();
+        renderAuth();
+        openAuthModal("claim-handle");
+        return;
+      }
     }
 
     authForm.reset();
     authModal.classList.add("hidden");
     renderAuth();
-    refreshFollowCounts();
+    if (state.view === "profile") refreshFollowCounts();
   } catch (err) {
     showAuthError(friendlyAuthError(err));
   } finally {
@@ -394,13 +661,18 @@ authForm.addEventListener("submit", async (e) => {
 });
 
 document.querySelectorAll("[data-close-modal]").forEach((btn) => {
-  btn.addEventListener("click", () => $(btn.dataset.closeModal).classList.add("hidden"));
+  btn.addEventListener("click", () => {
+    if (state.authMode === "claim-handle") return;
+    $(btn.dataset.closeModal).classList.add("hidden");
+  });
 });
 
 authModal.addEventListener("click", (e) => {
-  if (e.target === authModal) authModal.classList.add("hidden");
+  if (e.target === authModal && state.authMode !== "claim-handle") {
+    authModal.classList.add("hidden");
+  }
 });
 
 renderAuth();
 setView("home");
-if (hasSavedSession()) restoreSession();
+if (hasSavedSession() || hasAuthCallback()) restoreSession();

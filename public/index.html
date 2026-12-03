@@ -164,26 +164,57 @@
       </div>
     </div>
 
-    <!-- Modal: Log in / Sign up -->
+    <!-- Modal: Log in / Sign up / Choose username -->
     <div id="auth-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="auth-title">
       <div class="modal-card">
         <div class="modal-head">
           <h2 id="auth-title">Log in</h2>
-          <button type="button" class="icon-close" data-close-modal="auth-modal" aria-label="Close">×</button>
+          <button id="auth-close-btn" type="button" class="icon-close" data-close-modal="auth-modal" aria-label="Close">×</button>
+        </div>
+
+        <div id="social-auth-wrap" class="social-wrap">
+          <div class="social-grid">
+            <button type="button" class="social-btn" data-social="google">
+              <svg width="15" height="15" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+                <path d="M17.64 9.2c0-.64-.06-1.25-.16-1.84H9v3.48h4.84a4.14 4.14 0 0 1-1.8 2.72v2.26h2.92c1.7-1.57 2.68-3.88 2.68-6.62Z" fill="#4285F4" />
+                <path d="M9 18c2.43 0 4.47-.8 5.96-2.18l-2.92-2.26c-.8.54-1.84.86-3.04.86-2.34 0-4.33-1.58-5.04-3.71H.96v2.33A9 9 0 0 0 9 18Z" fill="#34A853" />
+                <path d="M3.96 10.71a5.4 5.4 0 0 1 0-3.42V4.96H.96a9 9 0 0 0 0 8.08l3-2.33Z" fill="#FBBC05" />
+                <path d="M9 3.58c1.32 0 2.5.45 3.44 1.35l2.58-2.58C13.46.89 11.43 0 9 0A9 9 0 0 0 .96 4.96l3 2.33C4.67 5.16 6.66 3.58 9 3.58Z" fill="#EA4335" />
+              </svg>
+              <span>Google</span>
+            </button>
+            <button type="button" class="social-btn" data-social="github">
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                <path d="M8 0C3.58 0 0 3.58 0 8a8 8 0 0 0 5.47 7.59c.4.07.55-.17.55-.38v-1.49c-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.5 7.5 0 0 1 4 0c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48v2.2c0 .21.15.46.55.38A8 8 0 0 0 16 8c0-4.42-3.58-8-8-8Z" />
+              </svg>
+              <span>GitHub</span>
+            </button>
+            <button type="button" class="social-btn" data-social="twitter">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                <path d="M12.6 1h2.3l-5 5.7L15.8 15h-4.6l-3.6-4.7L3.5 15H1.2l5.4-6.1L.9 1h4.7l3.3 4.3L12.6 1Zm-.8 12.6h1.3L4.9 2.3H3.5l8.3 11.3Z" />
+              </svg>
+              <span>X</span>
+            </button>
+          </div>
+          <div class="auth-divider"><span>or</span></div>
         </div>
 
         <form id="auth-form" class="modal-form">
           <div id="field-handle-wrap" class="field hidden">
             <label for="auth-handle">Username</label>
-            <input id="auth-handle" type="text" maxlength="24" autocomplete="username" />
+            <div class="input-status-wrap">
+              <input id="auth-handle" type="text" maxlength="24" autocomplete="username" spellcheck="false" />
+              <span id="handle-status" class="handle-status" aria-live="polite"></span>
+            </div>
+            <p id="handle-hint" class="field-hint hidden"></p>
           </div>
 
-          <div class="field">
+          <div id="field-email-wrap" class="field">
             <label for="auth-email">Email</label>
             <input id="auth-email" type="email" required autocomplete="email" />
           </div>
 
-          <div class="field">
+          <div id="field-password-wrap" class="field">
             <label for="auth-password">Password</label>
             <input id="auth-password" type="password" required minlength="8" autocomplete="current-password" />
           </div>
