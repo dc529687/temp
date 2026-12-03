@@ -155,3 +155,20 @@ vite.config.ts.timestamp-*
 .nx/cache
 .nx/workspace-data
 .nx/migrate-runs
+
+# --- Extra Secret Keys & AWS Safety Rules (NEVER upload these) ---
+# (.env and .env.* are already blocked above, while .env.example stays allowed as a blank template)
+*.pem
+*.key
+*credentials*
+.aws/
+
+# --- Hidden Mac Computer Clutter ---
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# --- Auto-Generated Output Folders (rebuilt automatically) ---
+dist/
+build/
+target/
