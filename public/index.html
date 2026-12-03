@@ -8,8 +8,113 @@
   </head>
   <body>
     <div class="app-shell">
-      <header class="site-header"></header>
-      <div class="layout">
+      <!-- Fixed 56px Site Header -->
+      <header class="site-header">
+        <div class="header-left">
+          <button id="btn-home" type="button" class="brand-btn" aria-label="Home">
+            <span class="brand-mark" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+                <path d="M2.5 7.2L8 2.5L13.5 7.2V13C13.5 13.4 13.2 13.7 12.8 13.7H9.8V10.2C9.8 9.8 9.5 9.5 9.1 9.5H6.9C6.5 9.5 6.2 9.8 6.2 10.2V13.7H3.2C2.8 13.7 2.5 13.4 2.5 13V7.2Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
+              </svg>
+            </span>
+          </button>
+        </div>
+
+        <div class="header-center">
+          <form id="search-form" class="search-wrap" role="search">
+            <input id="search-input" class="search-input" type="search" autocomplete="off" aria-label="Search" />
+            <button type="submit" class="search-btn" aria-label="Search">
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <circle cx="7.2" cy="7.2" r="4.8" stroke="currentColor" stroke-width="1.6" />
+                <path d="M10.9 10.9L14 14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+              </svg>
+            </button>
+          </form>
+        </div>
+
+        <div class="header-right">
+          <div id="auth-out" class="header-actions">
+            <button id="btn-open-login" type="button" class="h-btn h-btn-ghost">Log in</button>
+            <button id="btn-open-signup" type="button" class="h-btn h-btn-solid">Sign up</button>
+          </div>
+
+          <div id="auth-in" class="header-actions hidden">
+            <button id="btn-header-profile" type="button" class="avatar-btn" aria-label="Profile">
+              <span id="header-avatar" class="avatar avatar-sm"></span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <!-- VIEW 1 (LANDING): Empty YouTube-like Homepage -->
+      <div id="view-home" class="page-scroll">
+        <div class="home-container">
+          <div id="home-grid"></div>
+        </div>
+      </div>
+
+      <!-- VIEW 2: Bare Profile (Games + Analytics) -->
+      <div id="view-profile" class="page-scroll hidden">
+        <div class="profile-container">
+          <section class="profile-header">
+            <div class="profile-identity">
+              <div id="profile-avatar" class="avatar avatar-lg"></div>
+              <div class="profile-meta">
+                <h1 id="profile-handle"></h1>
+                <div class="profile-stats">
+                  <button type="button" class="stat-link" data-open-follows="followers">
+                    <strong id="stat-followers">0</strong> <span>Followers</span>
+                  </button>
+                  <button type="button" class="stat-link" data-open-follows="following">
+                    <strong id="stat-following">0</strong> <span>Following</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div class="profile-actions">
+              <button id="btn-open-studio" type="button" class="h-btn h-btn-solid">Studio</button>
+            </div>
+          </section>
+
+          <nav class="sub-tabs" aria-label="Profile">
+            <button type="button" class="sub-tab active" data-ptab="games">Games</button>
+            <button type="button" class="sub-tab" data-ptab="analytics">Analytics</button>
+          </nav>
+
+          <section id="ptab-games" class="tab-panel">
+            <div id="profile-games-grid"></div>
+          </section>
+
+          <section id="ptab-analytics" class="tab-panel hidden"></section>
+        </div>
+      </div>
+
+      <!-- VIEW 3: Dedicated Followers / Following Screen -->
+      <div id="view-follows" class="page-scroll hidden">
+        <div class="profile-container narrow-container">
+          <div class="back-bar">
+            <button id="btn-back-profile" type="button" class="h-btn h-btn-ghost back-btn">
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M10.5 3.5L6 8L10.5 12.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+              <span>Back</span>
+            </button>
+          </div>
+
+          <div class="follows-head">
+            <div class="segmented" role="tablist">
+              <button type="button" class="seg-btn active" data-follow-tab="followers">Followers</button>
+              <button type="button" class="seg-btn" data-follow-tab="following">Following</button>
+            </div>
+          </div>
+
+          <div id="follow-list" class="row-list"></div>
+        </div>
+      </div>
+
+      <!-- VIEW 4: Studio (your exact verified 3-panel layout) -->
+      <div id="view-studio" class="layout hidden">
         <aside id="chat-pane" class="chat-pane">
           <div id="chat-feed" class="chat-feed"></div>
           <div class="chat-input-wrap">
@@ -59,6 +164,41 @@
       </div>
     </div>
 
-    <script src="./builder.js"></script>
+    <!-- Modal: Log in / Sign up -->
+    <div id="auth-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="auth-title">
+      <div class="modal-card">
+        <div class="modal-head">
+          <h2 id="auth-title">Log in</h2>
+          <button type="button" class="icon-close" data-close-modal="auth-modal" aria-label="Close">×</button>
+        </div>
+
+        <form id="auth-form" class="modal-form">
+          <div id="field-handle-wrap" class="field hidden">
+            <label for="auth-handle">Username</label>
+            <input id="auth-handle" type="text" maxlength="24" autocomplete="username" />
+          </div>
+
+          <div class="field">
+            <label for="auth-email">Email</label>
+            <input id="auth-email" type="email" required autocomplete="email" />
+          </div>
+
+          <div class="field">
+            <label for="auth-password">Password</label>
+            <input id="auth-password" type="password" required minlength="8" autocomplete="current-password" />
+          </div>
+
+          <p id="auth-error" class="form-error hidden"></p>
+
+          <button id="auth-submit" type="submit" class="h-btn h-btn-solid btn-full">Log in</button>
+        </form>
+
+        <div class="modal-foot">
+          <button id="auth-switch-btn" type="button" class="link-btn">Sign up</button>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="./platform.js"></script>
   </body>
 </html>

@@ -1,8 +1,9 @@
 {
   "name": "temp",
   "deploy": {
-    "install": "true",
-    "build": "true",
+    "install": "npm install @aws-amplifygen3/backend-client-js esbuild --no-audit --no-fund",
+    "build": "npm run build",
     "output_directory": "public"
-  }
+  },
+  "backend": {}
 }
