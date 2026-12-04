@@ -1,5 +1,7 @@
 # temp
 
+> **Status: On Hold** — Development is paused while waiting for AWS to grant Amazon Bedrock model access on this AWS project.
+
 Ultra-lean, browser-first 2D and 3D AI game engine and social platform built on AWS Amplify Gen 3.
 
 ## Structure
