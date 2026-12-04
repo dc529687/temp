@@ -25,6 +25,10 @@
         "github": {
           "clientId": "Ov23lis15uO1CX4SeHF2",
           "clientSecret": "${env:GITHUB_CLIENT_SECRET}"
+        },
+        "twitter": {
+          "clientId": "V2VPZnJyUkZ1ZmNtbWxkTVBubWo6MTpjaQ",
+          "clientSecret": "${env:TWITTER_CLIENT_SECRET}"
         }
       }
     }
