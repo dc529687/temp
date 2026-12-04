@@ -1,6 +1,6 @@
 /* server/index.mjs
  * Hardened Node.js HTTP server for /api routes on AWS Amplify Gen 3.
- * Powers Amazon Nova Micro username moderation (with Postgres cache),
+ * Powers username moderation (Granite Micro / Nova Micro with Postgres cache),
  * server-verified profile creation, and the Studio Ergo AI agent.
  */
 import http from "node:http";
@@ -14,6 +14,11 @@ const HOST = process.env.HOST || "0.0.0.0";
 const PORT = Number(process.env.PORT || 3000);
 const REGION = process.env.BEDROCK_REGION || process.env.AWS_REGION || "us-east-2";
 const MODEL_ID = process.env.AI_MODERATION_MODEL_ID || "us.amazon.nova-micro-v1:0";
+const MODERATION_API_URL = String(process.env.LLM_BASE_URL || "").trim().replace(/\/+$/, "");
+const MODERATION_API_KEY = String(process.env.LLM_API_KEY || "").trim();
+const MODERATION_API_MODEL = String(
+  process.env.LLM_MODERATION_MODEL || "@cf/ibm-granite/granite-4.0-h-micro"
+).trim();
 const BACKEND_URL = process.env.AMPLIFY_BACKEND_URL || "";
 const BACKEND_KEY = process.env.AMPLIFY_BACKEND_PUBLISHABLE_KEY || "";
 
@@ -99,6 +104,7 @@ function makeHttpError(message, status) {
 
 function readJson(req, maxBytes = 2048) {
   return new Promise((resolve, reject) => {
+    if (req.readableEnded) return resolve({});
     const chunks = [];
     let size = 0;
     let settled = false;
@@ -145,7 +151,40 @@ function isReserved(h) {
   return RESERVED.has(h) || RESERVED.has(h.replace(/_/g, "")) || h.split("_").some((p) => STAFF_PARTS.has(p));
 }
 
-async function moderateWithNovaMicro(handle) {
+async function moderateWithAi(handle) {
+  if (MODERATION_API_URL && MODERATION_API_KEY) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 8000);
+    try {
+      const res = await fetch(`${MODERATION_API_URL}/chat/completions`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${MODERATION_API_KEY}`,
+        },
+        body: JSON.stringify({
+          model: MODERATION_API_MODEL,
+          messages: [
+            { role: "system", content: MODERATION_PROMPT },
+            { role: "user", content: handle },
+          ],
+          max_tokens: 4,
+          temperature: 0,
+        }),
+        signal: ctrl.signal,
+      });
+      if (!res.ok) throw new Error(`Moderation HTTP ${res.status}`);
+      const data = await res.json();
+      const verdict = String(data?.choices?.[0]?.message?.content || "")
+        .trim()
+        .toUpperCase()
+        .replace(/[^A-Z]/g, "");
+      return verdict === "ALLOW";
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   const out = await bedrock.send(
     new ConverseCommand({
       modelId: MODEL_ID,
@@ -185,13 +224,13 @@ async function reviewHandle(raw) {
   }
 
   try {
-    const allowed = await moderateWithNovaMicro(handle);
+    const allowed = await moderateWithAi(handle);
     await adminDb
       .from("handle_reviews")
       .upsert({ handle, allowed, checked_at: new Date().toISOString() }, { onConflict: "handle" });
     return { handle, status: allowed ? "available" : "blocked" };
   } catch (err) {
-    console.error("bedrock moderation error:", err?.name || err?.message || err);
+    console.error("ai moderation error:", err?.name || err?.message || err);
     return { handle, status: "error" };
   }
 }
@@ -227,7 +266,11 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === "GET" && pathname === "/api/health") {
-      return sendJson(res, 200, { ok: true, region: REGION, model: MODEL_ID });
+      return sendJson(res, 200, {
+        ok: true,
+        region: REGION,
+        model: MODERATION_API_URL && MODERATION_API_KEY ? MODERATION_API_MODEL : MODEL_ID,
+      });
     }
     if (!isSameOriginIfPresent(req)) {
       return sendJson(res, 403, { error: "Origin not allowed." });
@@ -254,6 +297,7 @@ const server = http.createServer(async (req, res) => {
       }
       if (!adminDb) return sendJson(res, 503, { error: "Backend not configured." });
       try {
+        const body = await readJson(req, 1024);
         const userId = await verifyBearerUser(req);
         if (!userId) return sendJson(res, 401, { error: "Sign in required." });
 
@@ -264,7 +308,6 @@ const server = http.createServer(async (req, res) => {
           .maybeSingle();
         if (existing) return sendJson(res, 200, { profile: existing });
 
-        const body = await readJson(req, 1024);
         const result = await reviewHandle(body.handle);
         if (result.status === "taken") return sendJson(res, 409, { status: "taken", error: "That username is already taken." });
         if (result.status === "blocked") return sendJson(res, 400, { status: "blocked", error: "That username isn't allowed." });
