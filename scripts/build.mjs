@@ -1,54 +1,85 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { build } from "esbuild";
 
 const backendUrl = process.env.AMPLIFY_BACKEND_URL || "";
 const backendKey = process.env.AMPLIFY_BACKEND_PUBLISHABLE_KEY || "";
 
+await rm("dist", { recursive: true, force: true });
+await mkdir("dist", { recursive: true });
+
+async function hashRename(file) {
+  const buf = await readFile(`dist/${file}`);
+  const hash = createHash("sha256").update(buf).digest("hex").slice(0, 8);
+  const dot = file.lastIndexOf(".");
+  const hashed = `${file.slice(0, dot)}.${hash}${file.slice(dot)}`;
+  await rename(`dist/${file}`, `dist/${hashed}`);
+  return hashed;
+}
+
 await Promise.all([
-  build({
-    entryPoints: ["src/platform.js"],
-    bundle: true,
-    minify: true,
-    format: "esm",
-    target: "es2022",
-    external: ["./backend.js", "./builder.js"],
-    outfile: "public/platform.js",
-  }),
   build({
     entryPoints: ["src/backend.js"],
     bundle: true,
     minify: true,
     format: "esm",
     target: "es2022",
-    outfile: "public/backend.js",
+    outfile: "dist/backend.js",
     define: {
       __BACKEND_URL__: JSON.stringify(backendUrl),
       __BACKEND_KEY__: JSON.stringify(backendKey),
     },
   }),
   build({
-    entryPoints: ["public/builder.js"],
+    entryPoints: ["src/builder.js"],
+    bundle: true,
     minify: true,
     format: "esm",
-    allowOverwrite: true,
     target: "es2022",
-    outfile: "public/builder.js",
+    outfile: "dist/builder.js",
   }),
   build({
     entryPoints: ["public/styles.css"],
     minify: true,
-    allowOverwrite: true,
-    outfile: "public/styles.css",
+    outfile: "dist/styles.css",
   }),
   build({
     entryPoints: ["public/studio.css"],
     minify: true,
-    allowOverwrite: true,
-    outfile: "public/studio.css",
+    outfile: "dist/studio.css",
   }),
-  (async () => {
-    const html = await readFile("public/index.html", "utf8");
-    const min = html.replace(/<!--[\s\S]*?-->/g, "").replace(/\r?\n\s*/g, "").trim();
-    await writeFile("public/index.html", min, "utf8");
-  })(),
 ]);
+
+const [backendFile, builderFile, stylesFile, studioFile] = await Promise.all([
+  hashRename("backend.js"),
+  hashRename("builder.js"),
+  hashRename("styles.css"),
+  hashRename("studio.css"),
+]);
+
+await build({
+  entryPoints: ["src/platform.js"],
+  bundle: true,
+  minify: true,
+  format: "esm",
+  target: "es2022",
+  external: ["/backend.js", "/builder.js"],
+  outfile: "dist/platform.js",
+});
+
+let platformJs = await readFile("dist/platform.js", "utf8");
+platformJs = platformJs
+  .replace(/(['"])\/backend\.js\1/g, `$1/${backendFile}$1`)
+  .replace(/(['"])\/builder\.js\1/g, `$1/${builderFile}$1`)
+  .replace(/(['"])\/studio\.css\1/g, `$1/${studioFile}$1`);
+await writeFile("dist/platform.js", platformJs, "utf8");
+const platformFile = await hashRename("platform.js");
+
+const html = await readFile("public/index.html", "utf8");
+const min = html
+  .replace(/<!--[\s\S]*?-->/g, "")
+  .replace(/\r?\n\s*/g, "")
+  .replace("/styles.css", `/${stylesFile}`)
+  .replace("/platform.js", `/${platformFile}`)
+  .trim();
+await writeFile("dist/index.html", min, "utf8");

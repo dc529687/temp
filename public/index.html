@@ -3,8 +3,8 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title></title>
-    <link rel="stylesheet" href="./styles.css" />
+    <title>temp</title>
+    <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
     <div class="app-shell">
@@ -44,6 +44,7 @@
           </div>
 
           <div id="auth-in" class="header-actions hidden">
+            <button id="btn-open-studio" type="button" class="h-btn h-btn-solid">Studio</button>
             <button id="btn-header-profile" type="button" class="avatar-btn" aria-label="Profile">
               <span id="header-avatar" class="avatar avatar-sm"></span>
             </button>
@@ -76,10 +77,6 @@
                 </div>
               </div>
             </div>
-
-            <div class="profile-actions">
-              <button id="btn-open-studio" type="button" class="h-btn h-btn-solid">Studio</button>
-            </div>
           </section>
 
           <nav class="sub-tabs" aria-label="Profile">
@@ -95,77 +92,170 @@
         </div>
       </div>
 
-      <!-- VIEW 3: Dedicated Followers / Following Screen -->
-      <div id="view-follows" class="page-scroll hidden">
-        <div class="profile-container narrow-container">
-          <div class="back-bar">
-            <button id="btn-back-profile" type="button" class="h-btn h-btn-ghost back-btn">
+      <!-- VIEW 3: Studio Projects Hub -->
+      <div id="view-studio-hub" class="page-scroll hidden">
+        <div class="profile-container">
+          <div class="hub-head">
+            <h1 class="hub-title">Projects</h1>
+            <button id="btn-new-project" type="button" class="plus-square-btn" aria-label="New project" title="New project">
               <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                <path d="M10.5 3.5L6 8L10.5 12.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+                <path d="M8 3.2V12.8M3.2 8H12.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
               </svg>
-              <span>Back</span>
             </button>
           </div>
-
-          <div class="follows-head">
-            <div class="segmented" role="tablist">
-              <button type="button" class="seg-btn active" data-follow-tab="followers">Followers</button>
-              <button type="button" class="seg-btn" data-follow-tab="following">Following</button>
-            </div>
-          </div>
-
-          <div id="follow-list" class="row-list"></div>
+          <div id="studio-projects" class="project-grid"></div>
         </div>
       </div>
 
-      <!-- VIEW 4: Studio (your exact verified 3-panel layout) -->
-      <div id="view-studio" class="layout hidden">
-        <aside id="chat-pane" class="chat-pane">
-          <div id="chat-feed" class="chat-feed"></div>
-          <div class="chat-input-wrap">
-            <form id="chat-form" class="chat-box">
-              <textarea id="chat-input" class="chat-input" rows="1"></textarea>
-              <div class="chat-bar">
-                <div class="model-wrap">
-                  <button id="model-btn" class="model-select" type="button" aria-expanded="false" aria-haspopup="listbox">
-                    <span id="model-label">Amazon Ergo 1.0</span>
-                    <svg class="model-chevron" width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                      <path d="M4 6L8 10L12 6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
-                    </svg>
-                  </button>
-                  <div id="model-menu" class="model-menu hidden" role="listbox">
-                    <button type="button" class="model-option active" data-model="us.amazon.ergo-1.0" role="option" aria-selected="true">Amazon Ergo 1.0</button>
-                    <button type="button" class="model-option" data-model="amazon.nova-pro-v1:0" role="option" aria-selected="false">Amazon Nova Pro</button>
-                    <button type="button" class="model-option" data-model="amazon.nova-lite-v1:0" role="option" aria-selected="false">Amazon Nova Lite</button>
-                  </div>
-                </div>
-                <button id="chat-send" class="chat-send" type="submit" aria-label="Send">
-                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                    <path d="M3 8H13M9 4L13 8L9 12" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
-                  </svg>
-                </button>
-              </div>
-            </form>
-          </div>
-        </aside>
-
-        <div id="split-v" class="splitter splitter-v"></div>
-
-        <main id="workspace-pane" class="workspace-pane">
-          <section id="preview-pane" class="preview-pane"></section>
-          <div class="play-bar">
-            <button id="play-btn" class="play-btn" type="button" aria-label="Play" aria-pressed="false">
-              <svg id="icon-play" width="18" height="18" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                <path d="M4.5 2.75L13 8L4.5 13.25V2.75Z" fill="currentColor" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" />
-              </svg>
-              <svg id="icon-stop" class="hidden" width="18" height="18" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                <rect x="3.5" y="3.5" width="9" height="9" rx="1.6" fill="currentColor" />
+      <!-- VIEW 4: Studio Editor -->
+      <div id="view-studio" class="studio-shell hidden">
+        <div class="studio-bar">
+          <div class="studio-bar-left">
+            <button id="btn-studio-projects" type="button" class="studio-back" aria-label="Back to projects" title="Projects">
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M10.5 3.5L6 8L10.5 12.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
               </svg>
             </button>
+            <span class="studio-sep" aria-hidden="true"></span>
+            <span id="editor-name-sizer" class="studio-name-wrap" data-value="">
+              <input id="editor-project-name" class="studio-name-input" type="text" maxlength="60" size="1" aria-label="Project name" spellcheck="false" />
+            </span>
+            <span id="editor-project-dim" class="dim-badge">2D</span>
           </div>
-          <div id="split-h" class="splitter splitter-h"></div>
-          <section id="bottom-pane" class="bottom-pane"></section>
-        </main>
+          <div class="studio-bar-right">
+            <span id="editor-save-status" class="studio-status" aria-live="polite"></span>
+          </div>
+        </div>
+        <div class="layout">
+          <aside id="chat-pane" class="chat-pane">
+            <div id="chat-feed" class="chat-feed"></div>
+            <div class="chat-input-wrap">
+              <form id="chat-form" class="chat-box">
+                <textarea id="chat-input" class="chat-input" rows="1" aria-label="Message"></textarea>
+                <div class="chat-bar">
+                  <div class="model-wrap">
+                    <button id="model-btn" class="model-select" type="button" aria-expanded="false" aria-haspopup="listbox">
+                      <span id="model-label">Amazon Ergo 1.0</span>
+                      <svg class="model-chevron" width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                        <path d="M4 6L8 10L12 6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+                      </svg>
+                    </button>
+                    <div id="model-menu" class="model-menu hidden" role="listbox">
+                      <button type="button" class="model-option active" data-model="us.amazon.ergo-1.0" role="option" aria-selected="true">Amazon Ergo 1.0</button>
+                      <button type="button" class="model-option" data-model="us.amazon.nova-pro-v1:0" role="option" aria-selected="false">Amazon Nova Pro</button>
+                      <button type="button" class="model-option" data-model="us.amazon.nova-lite-v1:0" role="option" aria-selected="false">Amazon Nova Lite</button>
+                    </div>
+                  </div>
+                  <button id="chat-send" class="chat-send" type="submit" aria-label="Send">
+                    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                      <path d="M3 8H13M9 4L13 8L9 12" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+                    </svg>
+                  </button>
+                </div>
+              </form>
+            </div>
+          </aside>
+
+          <div id="split-v" class="splitter splitter-v"></div>
+
+          <main id="workspace-pane" class="workspace-pane">
+            <section id="preview-pane" class="preview-pane">
+              <iframe id="game-frame" class="game-frame hidden" sandbox="allow-scripts" title="Game preview"></iframe>
+            </section>
+            <div id="split-h" class="splitter splitter-h"></div>
+            <div class="play-bar">
+              <button id="play-btn" class="play-btn" type="button" aria-label="Play" aria-pressed="false">
+                <svg id="icon-play" width="18" height="18" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path d="M4.5 2.75L13 8L4.5 13.25V2.75Z" fill="currentColor" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" />
+                </svg>
+                <svg id="icon-stop" class="hidden" width="18" height="18" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <rect x="3.5" y="3.5" width="9" height="9" rx="1.6" fill="currentColor" />
+                </svg>
+              </button>
+              <button id="btn-fullscreen" class="fs-btn" type="button" aria-label="Fullscreen" aria-pressed="false" title="Fullscreen">
+                <svg id="icon-fs-open" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path d="M2.5 6V3.5C2.5 2.95 2.95 2.5 3.5 2.5H6M10 2.5H12.5C13.05 2.5 13.5 2.95 13.5 3.5V6M13.5 10V12.5C13.5 13.05 13.05 13.5 12.5 13.5H10M6 13.5H3.5C2.95 13.5 2.5 13.05 2.5 12.5V10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+                <svg id="icon-fs-close" class="hidden" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path d="M6 2.5V5C6 5.55 5.55 6 5 6H2.5M13.5 6H11C10.45 6 10 5.55 10 5V2.5M10 13.5V11C10 10.45 10.45 10 11 10H13.5M2.5 10H5C5.55 10 6 10.45 6 11V13.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              </button>
+            </div>
+            <section id="bottom-pane" class="bottom-pane">
+              <div class="dock-bar">
+                <div class="dock-tabs" role="tablist">
+                  <button type="button" class="dock-tab active" data-dtab="scenes" role="tab" aria-selected="true">Scenes</button>
+                  <button type="button" class="dock-tab" data-dtab="assets" role="tab" aria-selected="false">Assets</button>
+                  <button type="button" class="dock-tab" data-dtab="console" role="tab" aria-selected="false">
+                    <span>Console</span>
+                    <span id="console-err-badge" class="dock-badge hidden">0</span>
+                  </button>
+                </div>
+                <div class="dock-actions">
+                  <button id="btn-dock-add" type="button" class="dock-icon-btn" aria-label="New scene" title="New scene">
+                    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                      <path d="M8 3.2V12.8M3.2 8H12.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+                    </svg>
+                  </button>
+                  <button id="btn-console-fix" type="button" class="dock-btn dock-btn-accent hidden">Fix with Ergo</button>
+                  <button id="btn-console-clear" type="button" class="dock-btn hidden">Clear</button>
+                </div>
+              </div>
+
+              <div id="dpanel-scenes" class="dock-split">
+                <div id="scene-list" class="dock-list"></div>
+                <div class="dock-editor">
+                  <div id="scene-editor-head" class="dock-editor-head hidden">
+                    <span id="scene-editor-title" class="dock-editor-name"></span>
+                    <div class="dock-editor-btns">
+                      <button id="btn-scene-entry" type="button" class="dock-btn">Set entry</button>
+                      <button id="btn-scene-save" type="button" class="dock-btn dock-btn-solid">Save</button>
+                      <button id="btn-scene-del" type="button" class="dock-icon-btn" aria-label="Delete scene" title="Delete scene"></button>
+                    </div>
+                  </div>
+                  <textarea id="scene-code" class="code-editor hidden" spellcheck="false"></textarea>
+                </div>
+              </div>
+
+              <div id="dpanel-assets" class="dock-split hidden">
+                <div id="asset-list" class="dock-list"></div>
+                <div class="dock-editor">
+                  <div id="asset-editor-head" class="dock-editor-head hidden">
+                    <span id="asset-editor-title" class="dock-editor-name"></span>
+                    <span id="asset-editor-kind" class="kind-pill"></span>
+                    <div class="dock-editor-btns">
+                      <button id="btn-asset-play" type="button" class="dock-btn hidden">Test</button>
+                      <button id="btn-asset-save" type="button" class="dock-btn dock-btn-solid">Save</button>
+                      <button id="btn-asset-del" type="button" class="dock-icon-btn" aria-label="Delete asset" title="Delete asset"></button>
+                    </div>
+                  </div>
+                  <div id="asset-preview-wrap" class="asset-preview hidden">
+                    <img id="asset-preview-img" class="asset-preview-img" alt="Sprite preview" />
+                  </div>
+                  <textarea id="asset-code" class="code-editor hidden" spellcheck="false"></textarea>
+                </div>
+              </div>
+
+              <div id="dpanel-console" class="console-panel hidden">
+                <div id="console-feed" class="console-feed"></div>
+              </div>
+            </section>
+          </main>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal: Followers / Following -->
+    <div id="follows-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Followers and Following">
+      <div class="modal-card follows-card">
+        <div class="modal-head follows-modal-head">
+          <div class="segmented" role="tablist">
+            <button type="button" class="seg-btn active" data-follow-tab="followers">Followers</button>
+            <button type="button" class="seg-btn" data-follow-tab="following">Following</button>
+          </div>
+          <button type="button" class="icon-close" data-close-modal="follows-modal" aria-label="Close">×</button>
+        </div>
+        <div id="follow-list" class="row-list follows-scroll"></div>
       </div>
     </div>
 
@@ -204,7 +294,7 @@
           <div class="auth-divider"><span>or</span></div>
         </div>
 
-        <form id="auth-form" class="modal-form">
+        <form id="auth-form" class="modal-form" novalidate>
           <div id="field-handle-wrap" class="field hidden">
             <label for="auth-handle">Username</label>
             <div class="input-status-wrap">
@@ -263,6 +353,78 @@
       </div>
     </div>
 
-    <script type="module" src="./platform.js"></script>
+    <!-- Modal: New Studio Project -->
+    <div id="project-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="project-modal-title">
+      <div class="modal-card">
+        <div class="modal-head">
+          <h2 id="project-modal-title">New project</h2>
+          <button type="button" class="icon-close" data-close-modal="project-modal" aria-label="Close">×</button>
+        </div>
+        <form id="project-form" class="modal-form" novalidate>
+          <div class="field">
+            <label for="project-name-input">Project name</label>
+            <input id="project-name-input" type="text" maxlength="60" autocomplete="off" placeholder="Untitled game" />
+            <p id="project-name-hint" class="field-hint hidden"></p>
+          </div>
+          <div class="field">
+            <label>Mode</label>
+            <div class="dim-grid" role="radiogroup" aria-label="Project dimension">
+              <button type="button" class="dim-card active" data-dim="2d" role="radio" aria-checked="true">
+                <svg width="18" height="18" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <rect x="2.5" y="2.5" width="11" height="11" rx="2" stroke="currentColor" stroke-width="1.5" />
+                </svg>
+                <span>2D</span>
+              </button>
+              <button type="button" class="dim-card" data-dim="3d" role="radio" aria-checked="false">
+                <svg width="18" height="18" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path d="M8 1.8L13.5 4.9V11.1L8 14.2L2.5 11.1V4.9L8 1.8Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />
+                  <path d="M2.5 4.9L8 8L13.5 4.9M8 8V14.2" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />
+                </svg>
+                <span>3D</span>
+              </button>
+            </div>
+          </div>
+          <p id="project-error" class="form-error hidden"></p>
+          <button id="project-submit" type="submit" class="h-btn h-btn-solid btn-full">Create project</button>
+        </form>
+      </div>
+    </div>
+
+    <!-- Modal: Delete Studio Project -->
+    <div id="delete-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="delete-modal-title">
+      <div class="modal-card">
+        <div class="modal-head">
+          <h2 id="delete-modal-title">Delete project</h2>
+          <button type="button" class="icon-close" data-close-modal="delete-modal" aria-label="Close">×</button>
+        </div>
+        <p id="delete-modal-msg" class="modal-body-text">Are you sure you want to permanently delete this project?</p>
+        <p id="delete-error" class="form-error hidden"></p>
+        <div class="modal-actions">
+          <button id="btn-cancel-delete" type="button" class="h-btn h-btn-ghost" data-close-modal="delete-modal">Cancel</button>
+          <button id="btn-confirm-delete" type="button" class="h-btn h-btn-danger">Delete</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal: New Scene -->
+    <div id="item-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="item-modal-title">
+      <div class="modal-card">
+        <div class="modal-head">
+          <h2 id="item-modal-title">New scene</h2>
+          <button type="button" class="icon-close" data-close-modal="item-modal" aria-label="Close">×</button>
+        </div>
+        <form id="item-form" class="modal-form" novalidate>
+          <div class="field">
+            <label for="item-name-input">Scene name</label>
+            <input id="item-name-input" type="text" maxlength="60" autocomplete="off" placeholder="Level 2" />
+            <p id="item-name-hint" class="field-hint hidden"></p>
+          </div>
+          <p id="item-error" class="form-error hidden"></p>
+          <button id="item-submit" type="submit" class="h-btn h-btn-solid btn-full">Create scene</button>
+        </form>
+      </div>
+    </div>
+
+    <script type="module" src="/platform.js"></script>
   </body>
 </html>

@@ -7,6 +7,7 @@ import http from "node:http";
 import { BedrockRuntimeClient, ConverseCommand } from "@aws-sdk/client-bedrock-runtime";
 import { fromNodeProviderChain } from "@aws-sdk/credential-providers";
 import { createClient } from "@aws-amplifygen3/backend-client-js";
+import { handleStudioAgent } from "./agent.mjs";
 
 const HOST = process.env.HOST || "0.0.0.0";
 const PORT = Number(process.env.PORT || 3000);
@@ -34,7 +35,11 @@ const MODERATION_PROMPT =
   "predators, politics/controversy, or staff impersonation. " +
   "ALLOW harmless words with substrings (basketball, classic, cockpit). If unsure, BLOCK.";
 
-const bedrock = new BedrockRuntimeClient({ region: REGION });
+const bedrock = new BedrockRuntimeClient({
+  region: REGION,
+  maxAttempts: 5,
+  retryMode: "adaptive",
+});
 const adminDb = BACKEND_URL
   ? createClient(BACKEND_URL, { awsCredentialsProvider: fromNodeProviderChain() })
   : null;
@@ -240,6 +245,10 @@ const server = http.createServer(async (req, res) => {
     } catch (err) {
       return sendJson(res, 400, { error: err.message });
     }
+  }
+
+  if (req.method === "POST" && pathname === "/api/studio/agent") {
+    return handleStudioAgent(req, res, { bedrock, adminDb, verifyBearerUser, readJson, sendJson });
   }
 
   return sendJson(res, 404, { error: "Not found." });

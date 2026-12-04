@@ -1,8 +1,15 @@
 {
   "name": "temp",
+  "spa_fallback": "/index.html",
+  "routes": {
+    "/profile": { "to": "/index.html" },
+    "/profile/*": { "to": "/index.html" },
+    "/studio": { "to": "/index.html" },
+    "/studio/*": { "to": "/index.html" }
+  },
   "deploy": {
     "install": "npm install @aws-amplifygen3/backend-client-js @aws-amplifygen3/adapter-nodejs @aws-sdk/client-bedrock-runtime @aws-sdk/credential-providers esbuild --no-audit --no-fund",
-    "build": "npm run build",
+    "build": "node scripts/build.mjs && npx @aws-amplifygen3/adapter-nodejs build --entrypoint server/index.mjs --route /api --static-dir dist",
     "output_directory": ".amplify"
   },
   "backend": {}

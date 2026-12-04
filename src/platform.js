@@ -1,7 +1,7 @@
 /* src/platform.js
  * Role: Ultra-lean shell for navigation, email + social auth (Google, GitHub, X),
  * live username moderation & check/X availability, profile, and follows.
- * Lazy-loads ./backend.js and Studio assets only when needed.
+ * Lazy-loads /backend.js and Studio assets only when needed.
  */
 const SESSION_FLAG = "has_session";
 const OAUTH_PENDING = "oauth_pending";
@@ -16,7 +16,7 @@ const ICON_X =
 let backendPromise = null;
 function getBackend() {
   if (!backendPromise) {
-    backendPromise = import("./backend.js")
+    backendPromise = import("/backend.js")
       .then((m) => m.backend)
       .catch((err) => {
         backendPromise = null;
@@ -33,14 +33,28 @@ function ensureStudio() {
       new Promise((resolve) => {
         const link = document.createElement("link");
         link.rel = "stylesheet";
-        link.href = "./studio.css";
+        link.href = "/studio.css";
         link.onload = link.onerror = resolve;
         document.head.appendChild(link);
       }),
-      import("./builder.js"),
-    ]).catch(() => {
-      studioReady = null;
-    });
+      import("/builder.js"),
+    ])
+      .then(([, mod]) => {
+        if (mod && typeof mod.initStudio === "function") {
+          mod.initStudio({
+            getBackend,
+            getUser: () => state.user,
+            showStudioView: () => showOnlyView("studio"),
+            navigate,
+            syncUrl,
+          });
+        }
+        return mod;
+      })
+      .catch((err) => {
+        studioReady = null;
+        throw err;
+      });
   }
   return studioReady;
 }
@@ -78,6 +92,8 @@ const state = {
   authMode: "login", // "login" | "signup" | "claim-handle"
   user: null,
   profile: null,
+  viewedProfile: null,
+  pendingPath: "",
   handleStatus: "idle", // "idle" | "checking" | "available" | "taken" | "blocked" | "invalid"
   checkedHandle: "",
 };
@@ -85,7 +101,8 @@ const state = {
 const $ = (id) => document.getElementById(id);
 const viewHome = $("view-home");
 const viewProfile = $("view-profile");
-const viewFollows = $("view-follows");
+const followsModal = $("follows-modal");
+const viewStudioHub = $("view-studio-hub");
 const viewStudio = $("view-studio");
 
 const btnHome = $("btn-home");
@@ -274,26 +291,133 @@ function scheduleHandleCheck() {
   handleTimer = setTimeout(() => runHandleCheck(clean), 450);
 }
 
-// ---------- Views & Modals ----------
-async function setView(nextView) {
-  if ((nextView === "profile" || nextView === "follows" || nextView === "studio") && !state.user) {
-    openAuthModal("login");
-    return;
+// ---------- Views, URL Router & Modals ----------
+let routeSeq = 0;
+
+function parseRoute(pathname) {
+  const clean = (pathname || "/").replace(/\/+$/, "") || "/";
+  if (clean === "/") return { view: "home" };
+  if (clean === "/studio") return { view: "studio-hub" };
+  const parts = clean
+    .slice(1)
+    .split("/")
+    .map((p) => {
+      try {
+        return decodeURIComponent(p);
+      } catch {
+        return p;
+      }
+    });
+  if (parts[0] === "studio" && parts.length === 2 && parts[1]) {
+    return { view: "studio", slug: parts[1] };
   }
-  if ((nextView === "profile" || nextView === "follows" || nextView === "studio") && state.user && !state.profile) {
-    openAuthModal("claim-handle");
-    return;
+  if (parts[0] === "profile" && parts.length === 2 && parts[1]) {
+    return { view: "profile", handle: parts[1].toLowerCase() };
   }
-  if (nextView === "studio") await ensureStudio();
+  return { view: "home", unknown: true };
+}
+
+function syncUrl(path, replace = false) {
+  const target = path || "/";
+  if (location.pathname === target && !location.search) return;
+  if (replace) history.replaceState(null, "", target);
+  else history.pushState(null, "", target);
+}
+
+function showOnlyView(nextView) {
+  if (nextView !== "studio" && nextView !== "studio-hub" && studioReady) {
+    studioReady.then((m) => m && m.leaveStudio && m.leaveStudio()).catch(() => {});
+  }
+  followsModal.classList.add("hidden");
   state.view = nextView;
   viewHome.classList.toggle("hidden", nextView !== "home");
   viewProfile.classList.toggle("hidden", nextView !== "profile");
-  viewFollows.classList.toggle("hidden", nextView !== "follows");
+  viewStudioHub.classList.toggle("hidden", nextView !== "studio-hub");
   viewStudio.classList.toggle("hidden", nextView !== "studio");
-  btnHeaderProfile.classList.toggle("active", nextView === "profile" || nextView === "follows");
+  const isOwnProfile =
+    Boolean(state.profile && state.viewedProfile && state.profile.id === state.viewedProfile.id) &&
+    nextView === "profile";
+  btnHeaderProfile.classList.toggle("active", isOwnProfile);
+}
 
-  if (nextView === "profile") refreshFollowCounts();
-  if (nextView === "follows") loadFollowList();
+function openFollowsModal(mode) {
+  state.followMode = mode === "following" ? "following" : "followers";
+  document.querySelectorAll("[data-follow-tab]").forEach((b) => {
+    b.classList.toggle("active", b.dataset.followTab === state.followMode);
+  });
+  followsModal.classList.remove("hidden");
+  loadFollowList();
+}
+
+async function applyRoute(pathname) {
+  const seq = ++routeSeq;
+  const r = parseRoute(pathname);
+  if (r.unknown) syncUrl("/", true);
+
+  if (r.view === "home") {
+    document.title = "temp";
+    showOnlyView("home");
+    return;
+  }
+
+  if (r.view === "profile") {
+    let target = state.profile && state.profile.handle === r.handle ? state.profile : null;
+    if (!target) {
+      const backend = await getBackend().catch(() => null);
+      if (seq !== routeSeq) return;
+      target = backend ? await fetchProfileByHandle(backend, r.handle) : null;
+      if (seq !== routeSeq) return;
+    }
+    if (!target) {
+      navigate("/", { replace: true });
+      return;
+    }
+    const changedProfile = !state.viewedProfile || state.viewedProfile.id !== target.id;
+    state.viewedProfile = target;
+    profileAvatar.textContent = (target.handle || "U").charAt(0).toUpperCase();
+    profileHandle.textContent = target.handle;
+    if (changedProfile) {
+      statFollowers.textContent = "0";
+      statFollowing.textContent = "0";
+    }
+    document.title = `${target.handle} — temp`;
+    showOnlyView("profile");
+    refreshFollowCounts(target.id);
+    return;
+  }
+
+  if (r.view === "studio-hub" || r.view === "studio") {
+    if (!state.user) {
+      state.pendingPath = pathname;
+      document.title = "temp";
+      showOnlyView("home");
+      openAuthModal("login");
+      return;
+    }
+    if (!state.profile) {
+      state.pendingPath = pathname;
+      document.title = "temp";
+      showOnlyView("home");
+      openAuthModal("claim-handle");
+      return;
+    }
+    const studioMod = await ensureStudio().catch(() => null);
+    if (seq !== routeSeq || !studioMod) return;
+    if (r.view === "studio-hub") {
+      document.title = "Projects — temp";
+      showOnlyView("studio-hub");
+      studioMod.loadHub();
+    } else {
+      const ok = await studioMod.openProjectBySlug(r.slug);
+      if (seq !== routeSeq) return;
+      if (!ok) navigate("/studio", { replace: true });
+    }
+  }
+}
+
+function navigate(path, opts = {}) {
+  syncUrl(path, Boolean(opts.replace));
+  return applyRoute(path);
 }
 
 function renderAuth() {
@@ -303,8 +427,6 @@ function renderAuth() {
   if (signedIn) {
     const initial = (state.profile.handle || "U").charAt(0).toUpperCase();
     headerAvatar.textContent = initial;
-    profileAvatar.textContent = initial;
-    profileHandle.textContent = `@${state.profile.handle}`;
   }
 }
 
@@ -361,6 +483,8 @@ function openAuthModal(mode) {
 
   resetPasswordVisibility();
   updateConfirmMatch();
+  authEmail.classList.remove("input-bad");
+  authPassword.classList.remove("input-bad");
   clearAuthError();
   setHandleUI("idle");
   state.checkedHandle = "";
@@ -392,6 +516,15 @@ async function fetchProfile(backend, userId) {
   return !error && data ? data : null;
 }
 
+async function fetchProfileByHandle(backend, handle) {
+  const { data, error } = await backend
+    .from("profiles")
+    .select("id, handle, display_name, bio")
+    .eq("handle", handle)
+    .maybeSingle();
+  return !error && data ? data : null;
+}
+
 async function createProfile(backend, _user, handle) {
   const { data: sessionData } = await backend.auth.getSession();
   const token = sessionData && sessionData.session ? sessionData.session.access_token : "";
@@ -412,14 +545,18 @@ async function createProfile(backend, _user, handle) {
   return body.profile;
 }
 
-async function refreshFollowCounts() {
-  if (!state.user) return;
+let followCountSeq = 0;
+async function refreshFollowCounts(profileId) {
+  const targetId = profileId || (state.viewedProfile && state.viewedProfile.id) || (state.user && state.user.id);
+  if (!targetId) return;
+  const seq = ++followCountSeq;
   const backend = await getBackend().catch(() => null);
-  if (!backend) return;
+  if (!backend || seq !== followCountSeq) return;
   const [followersRes, followingRes] = await Promise.all([
-    backend.from("follows").select("follower_id", { count: "exact", head: true }).eq("following_id", state.user.id),
-    backend.from("follows").select("following_id", { count: "exact", head: true }).eq("follower_id", state.user.id),
+    backend.from("follows").select("follower_id", { count: "exact", head: true }).eq("following_id", targetId),
+    backend.from("follows").select("following_id", { count: "exact", head: true }).eq("follower_id", targetId),
   ]);
+  if (seq !== followCountSeq) return;
   if (!followersRes.error && typeof followersRes.count === "number") {
     statFollowers.textContent = String(followersRes.count);
   }
@@ -428,30 +565,40 @@ async function refreshFollowCounts() {
   }
 }
 
-async function loadFollowList() {
-  if (!state.user) return;
-  const backend = await getBackend().catch(() => null);
-  if (!backend) return;
-  followList.innerHTML = "";
+let followListSeq = 0;
+async function loadFollowList(profileId) {
+  const targetId = profileId || (state.viewedProfile && state.viewedProfile.id) || (state.user && state.user.id);
+  if (!targetId) return;
+  const seq = ++followListSeq;
   const isFollowers = state.followMode === "followers";
+  followList.innerHTML = "";
+  const backend = await getBackend().catch(() => null);
+  if (!backend || seq !== followListSeq) return;
   const { data: edges, error } = await backend
     .from("follows")
     .select(isFollowers ? "follower_id" : "following_id")
-    .eq(isFollowers ? "following_id" : "follower_id", state.user.id)
+    .eq(isFollowers ? "following_id" : "follower_id", targetId)
     .limit(100);
+  if (seq !== followListSeq) return;
 
-  if (error || !edges || !edges.length) return;
+  if (error || !edges || !edges.length) {
+    const empty = document.createElement("p");
+    empty.className = "follows-empty";
+    empty.textContent = isFollowers ? "No followers yet" : "Not following anyone yet";
+    followList.appendChild(empty);
+    return;
+  }
   const ids = edges.map((r) => (isFollowers ? r.follower_id : r.following_id));
   const { data: people } = await backend
     .from("profiles")
     .select("id, handle, display_name")
     .in("id", ids);
-
-  if (!people || !people.length) return;
+  if (seq !== followListSeq || !people || !people.length) return;
   for (const p of people) {
-    const row = document.createElement("div");
+    const row = document.createElement("button");
+    row.type = "button";
     row.className = "follow-row";
-    const left = document.createElement("div");
+    const left = document.createElement("span");
     left.className = "follow-user";
 
     const av = document.createElement("span");
@@ -459,10 +606,14 @@ async function loadFollowList() {
     av.textContent = (p.handle || "U").charAt(0).toUpperCase();
 
     const label = document.createElement("span");
-    label.textContent = `@${p.handle}`;
+    label.textContent = p.handle;
 
     left.append(av, label);
     row.appendChild(left);
+    row.addEventListener("click", () => {
+      followsModal.classList.add("hidden");
+      navigate(`/profile/${encodeURIComponent(p.handle)}`);
+    });
     followList.appendChild(row);
   }
 }
@@ -497,22 +648,21 @@ async function restoreSession() {
   renderAuth();
 
   if (!state.profile) {
-    // First-time social sign-in: require choosing a moderated, available username
     openAuthModal("claim-handle");
-    return;
   }
-  if (state.view === "profile") refreshFollowCounts();
 }
 
 // ---------- UI Events ----------
-btnHome.addEventListener("click", () => setView("home"));
-btnHeaderProfile.addEventListener("click", () => setView("profile"));
-$("btn-open-studio").addEventListener("click", () => setView("studio"));
-$("btn-back-profile").addEventListener("click", () => setView("profile"));
+btnHome.addEventListener("click", () => navigate("/"));
+btnHeaderProfile.addEventListener("click", () => {
+  if (state.profile) navigate(`/profile/${encodeURIComponent(state.profile.handle)}`);
+  else openAuthModal("login");
+});
+$("btn-open-studio").addEventListener("click", () => navigate("/studio"));
 
 searchForm.addEventListener("submit", (e) => {
   e.preventDefault();
-  setView("home");
+  navigate("/");
 });
 
 searchInput.addEventListener("input", () => {
@@ -535,28 +685,22 @@ document.querySelectorAll(".sub-tab").forEach((btn) => {
 });
 
 document.querySelectorAll("[data-open-follows]").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    state.followMode = btn.dataset.openFollows;
-    document.querySelectorAll("[data-follow-tab]").forEach((b) => {
-      b.classList.toggle("active", b.dataset.followTab === state.followMode);
-    });
-    setView("follows");
-  });
+  btn.addEventListener("click", () => openFollowsModal(btn.dataset.openFollows));
 });
 
 document.querySelectorAll("[data-follow-tab]").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    state.followMode = btn.dataset.followTab;
-    document.querySelectorAll("[data-follow-tab]").forEach((b) => b.classList.toggle("active", b === btn));
-    loadFollowList();
-  });
+  btn.addEventListener("click", () => openFollowsModal(btn.dataset.followTab));
 });
 
 $("btn-open-login").addEventListener("click", () => openAuthModal("login"));
 $("btn-open-signup").addEventListener("click", () => openAuthModal("signup"));
 
 authHandle.addEventListener("input", scheduleHandleCheck);
-authPassword.addEventListener("input", updateConfirmMatch);
+authEmail.addEventListener("input", () => authEmail.classList.remove("input-bad"));
+authPassword.addEventListener("input", () => {
+  authPassword.classList.remove("input-bad");
+  updateConfirmMatch();
+});
 authPasswordConfirm.addEventListener("input", updateConfirmMatch);
 
 pwToggleBtns.forEach((btn) => {
@@ -579,9 +723,10 @@ authSwitchBtn.addEventListener("click", async () => {
     markSession(false);
     state.user = null;
     state.profile = null;
+    state.pendingPath = "";
     authModal.classList.add("hidden");
     renderAuth();
-    setView("home");
+    navigate("/", { replace: true });
     return;
   }
   openAuthModal(state.authMode === "login" ? "signup" : "login");
@@ -658,16 +803,25 @@ authForm.addEventListener("submit", async (e) => {
       authForm.reset();
       authModal.classList.add("hidden");
       renderAuth();
+      if (state.pendingPath) {
+        const dest = state.pendingPath;
+        state.pendingPath = "";
+        navigate(dest, { replace: true });
+      }
       return;
     }
 
     const email = authEmail.value.trim();
     const password = authPassword.value;
-    if (!email) {
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      authEmail.classList.add("input-bad");
+      authEmail.focus();
       showAuthError("Enter a valid email address.");
       return;
     }
     if (password.length < 8) {
+      authPassword.classList.add("input-bad");
+      authPassword.focus();
       showAuthError("Password must be at least 8 characters.");
       return;
     }
@@ -729,7 +883,13 @@ authForm.addEventListener("submit", async (e) => {
     authForm.reset();
     authModal.classList.add("hidden");
     renderAuth();
-    if (state.view === "profile") refreshFollowCounts();
+    if (state.pendingPath) {
+      const dest = state.pendingPath;
+      state.pendingPath = "";
+      navigate(dest, { replace: true });
+    } else if (state.view === "profile") {
+      refreshFollowCounts();
+    }
   } catch (err) {
     showAuthError(friendlyAuthError(err));
   } finally {
@@ -739,8 +899,9 @@ authForm.addEventListener("submit", async (e) => {
 
 document.querySelectorAll("[data-close-modal]").forEach((btn) => {
   btn.addEventListener("click", () => {
-    if (state.authMode === "claim-handle") return;
-    $(btn.dataset.closeModal).classList.add("hidden");
+    const id = btn.dataset.closeModal;
+    if (id === "auth-modal" && state.authMode === "claim-handle") return;
+    $(id).classList.add("hidden");
   });
 });
 
@@ -750,6 +911,25 @@ authModal.addEventListener("click", (e) => {
   }
 });
 
+followsModal.addEventListener("click", (e) => {
+  if (e.target === followsModal) followsModal.classList.add("hidden");
+});
+
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape") return;
+  if (!followsModal.classList.contains("hidden")) followsModal.classList.add("hidden");
+  else if (!authModal.classList.contains("hidden") && state.authMode !== "claim-handle") {
+    authModal.classList.add("hidden");
+  }
+});
+
+window.addEventListener("popstate", () => applyRoute(location.pathname));
+
 renderAuth();
-setView("home");
-if (hasSavedSession() || hasAuthCallback()) restoreSession();
+const initialRoute = parseRoute(location.pathname);
+if (initialRoute.view !== "home") viewHome.classList.add("hidden");
+if (hasSavedSession() || hasAuthCallback()) {
+  restoreSession().then(() => applyRoute(location.pathname));
+} else {
+  applyRoute(location.pathname);
+}
