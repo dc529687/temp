@@ -11,5 +11,22 @@
     "build": "npx @aws-amplifygen3/adapter-nodejs build --entrypoint server/index.mjs --route /api --static-dir dist",
     "output_directory": ".amplify"
   },
-  "backend": {}
+  "backend": {
+    "auth": {
+      "appName": "temp",
+      "emailAndPassword": {
+        "enabled": true
+      },
+      "socialProviders": {
+        "google": {
+          "clientId": "968577748466-o7nt84rla7p148ogvkm44ebapgvjbir3.apps.googleusercontent.com",
+          "clientSecret": "${env:GOOGLE_CLIENT_SECRET}"
+        },
+        "github": {
+          "clientId": "Ov23lis15uO1CX4SeHF2",
+          "clientSecret": "${env:GITHUB_CLIENT_SECRET}"
+        }
+      }
+    }
+  }
 }
