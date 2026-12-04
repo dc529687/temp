@@ -1,6 +1,6 @@
 /* server/index.mjs
  * Hardened Node.js HTTP server for /api routes on AWS Amplify Gen 3.
- * Powers username moderation (Granite Micro / Nova Micro with Postgres cache),
+ * Powers username moderation (Llama 3.1 8B Fast / Nova Micro with Postgres cache),
  * server-verified profile creation, and the Studio Ergo AI agent.
  */
 import http from "node:http";
@@ -17,8 +17,9 @@ const MODEL_ID = process.env.AI_MODERATION_MODEL_ID || "us.amazon.nova-micro-v1:
 const MODERATION_API_URL = String(process.env.LLM_BASE_URL || "").trim().replace(/\/+$/, "");
 const MODERATION_API_KEY = String(process.env.LLM_API_KEY || "").trim();
 const MODERATION_API_MODEL = String(
-  process.env.LLM_MODERATION_MODEL || "@cf/ibm-granite/granite-4.0-h-micro"
+  process.env.LLM_MODERATION_MODEL || "@cf/meta/llama-3.1-8b-instruct-fast"
 ).trim();
+const MODERATION_CACHE_SINCE = Date.parse("2026-12-04T23:15:30Z");
 const BACKEND_URL = process.env.AMPLIFY_BACKEND_URL || "";
 const BACKEND_KEY = process.env.AMPLIFY_BACKEND_PUBLISHABLE_KEY || "";
 
@@ -35,11 +36,10 @@ const RESERVED = new Set([
 const STAFF_PARTS = new Set(["admin", "moderator", "official", "staff", "support", "sysadmin"]);
 
 const MODERATION_PROMPT =
-  "Strict all-ages (8+) username moderator. Reply ONLY ALLOW or BLOCK. " +
-  "BLOCK profanity, slurs, hate, sexual/crude phrases or compounds, phonetic puns, " +
-  "leetspeak/number tricks (69, 420, 1488), drugs/alcohol, violence, self-harm, " +
-  "predators, politics/controversy, or staff impersonation. " +
-  "ALLOW harmless words with substrings (basketball, classic, cockpit). If unsure, BLOCK.";
+  "All-ages username filter for a game platform. Reply with ONLY one word: ALLOW or BLOCK.\n" +
+  "ALLOW normal names (first/last names, ordinary words, gamer tags, numbers) and harmless words that happen to contain substrings (like basketball, classic, cockpit, grape).\n" +
+  "BLOCK profanity/swears, slurs, hate/Nazi terms, explicit sexual terms or crude puns (69, porn, genitals, phonetic dirty puns), illegal drugs (420, meth, cocaine, weed), violence/self-harm, or predators.\n" +
+  "When a username looks like a normal person's name or benign tag, reply ALLOW.";
 
 const SECURITY_HEADERS = {
   "X-Content-Type-Options": "nosniff",
@@ -166,7 +166,7 @@ async function moderateWithAi(handle) {
           model: MODERATION_API_MODEL,
           messages: [
             { role: "system", content: MODERATION_PROMPT },
-            { role: "user", content: handle },
+            { role: "user", content: `Username: ${handle}` },
           ],
           max_tokens: 4,
           temperature: 0,
@@ -179,7 +179,7 @@ async function moderateWithAi(handle) {
         .trim()
         .toUpperCase()
         .replace(/[^A-Z]/g, "");
-      return verdict === "ALLOW";
+      return verdict.startsWith("ALLOW");
     } finally {
       clearTimeout(timer);
     }
@@ -189,12 +189,12 @@ async function moderateWithAi(handle) {
     new ConverseCommand({
       modelId: MODEL_ID,
       system: [{ text: MODERATION_PROMPT }],
-      messages: [{ role: "user", content: [{ text: handle }] }],
+      messages: [{ role: "user", content: [{ text: `Username: ${handle}` }] }],
       inferenceConfig: { maxTokens: 4, temperature: 0 },
     })
   );
   const verdict = (out.output?.message?.content?.[0]?.text || "").trim().toUpperCase().replace(/[^A-Z]/g, "");
-  return verdict === "ALLOW";
+  return verdict.startsWith("ALLOW");
 }
 
 async function reviewHandle(raw) {
@@ -216,10 +216,11 @@ async function reviewHandle(raw) {
 
   const { data: cached, error: cacheErr } = await adminDb
     .from("handle_reviews")
-    .select("allowed")
+    .select("allowed, checked_at")
     .eq("handle", handle)
     .maybeSingle();
-  if (!cacheErr && cached && typeof cached.allowed === "boolean") {
+  const checkedMs = cached?.checked_at ? Date.parse(cached.checked_at) : 0;
+  if (!cacheErr && cached && typeof cached.allowed === "boolean" && checkedMs >= MODERATION_CACHE_SINCE) {
     return { handle, status: cached.allowed ? "available" : "blocked" };
   }
 
