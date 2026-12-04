@@ -4,5 +4,14 @@
   "type": "module",
   "scripts": {
     "build": "node scripts/build.mjs"
+  },
+  "dependencies": {
+    "@aws-amplifygen3/backend-client-js": "1.0.0",
+    "@aws-sdk/client-bedrock-runtime": "3.1184.0",
+    "@aws-sdk/credential-providers": "3.1184.0"
+  },
+  "devDependencies": {
+    "@aws-amplifygen3/adapter-nodejs": "1.0.0",
+    "esbuild": "0.28.2"
   }
 }

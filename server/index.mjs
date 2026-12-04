@@ -1,13 +1,14 @@
 /* server/index.mjs
- * Minimal Node.js HTTP server for /api routes on AWS Amplify Gen 3.
- * Powers Amazon Nova Micro username moderation (with Postgres cache)
- * and server-verified profile creation.
+ * Hardened Node.js HTTP server for /api routes on AWS Amplify Gen 3.
+ * Powers Amazon Nova Micro username moderation (with Postgres cache),
+ * server-verified profile creation, and the Studio Ergo AI agent.
  */
 import http from "node:http";
 import { BedrockRuntimeClient, ConverseCommand } from "@aws-sdk/client-bedrock-runtime";
 import { fromNodeProviderChain } from "@aws-sdk/credential-providers";
 import { createClient } from "@aws-amplifygen3/backend-client-js";
 import { handleStudioAgent } from "./agent.mjs";
+import { createRateLimiter } from "./rate-limit.mjs";
 
 const HOST = process.env.HOST || "0.0.0.0";
 const PORT = Number(process.env.PORT || 3000);
@@ -35,44 +36,54 @@ const MODERATION_PROMPT =
   "predators, politics/controversy, or staff impersonation. " +
   "ALLOW harmless words with substrings (basketball, classic, cockpit). If unsure, BLOCK.";
 
+const SECURITY_HEADERS = {
+  "X-Content-Type-Options": "nosniff",
+  "X-Frame-Options": "DENY",
+  "Referrer-Policy": "no-referrer",
+};
+
 const bedrock = new BedrockRuntimeClient({
   region: REGION,
-  maxAttempts: 5,
+  maxAttempts: 4,
   retryMode: "adaptive",
 });
 const adminDb = BACKEND_URL
   ? createClient(BACKEND_URL, { awsCredentialsProvider: fromNodeProviderChain() })
   : null;
 
-// Per-IP rate limiter (25/min, 120/hr).
-const rateHits = new Map();
-function isRateLimited(ip) {
-  const now = Date.now();
-  const hourAgo = now - 3_600_000;
-  const minAgo = now - 60_000;
-  const list = (rateHits.get(ip) || []).filter((t) => t > hourAgo);
-  if (list.filter((t) => t > minAgo).length >= 25 || list.length >= 120) {
-    rateHits.set(ip, list);
-    return true;
+const isRateLimited = createRateLimiter({ perMin: 25, perHour: 120, maxEntries: 5000 });
+
+function stripPort(addr) {
+  const s = String(addr || "").trim();
+  if (!s) return "";
+  if (s.startsWith("[")) {
+    const end = s.indexOf("]");
+    return end > 1 ? s.slice(1, end) : s;
   }
-  list.push(now);
-  rateHits.set(ip, list);
-  if (rateHits.size > 5000) {
-    for (const [k, v] of rateHits) {
-      if (!v.length || v[v.length - 1] <= hourAgo) rateHits.delete(k);
-    }
-  }
-  return false;
+  const parts = s.split(":");
+  return parts.length === 2 ? parts[0] : s;
 }
 
 function getClientIp(req) {
+  const cfViewer = req.headers["cloudfront-viewer-address"];
+  if (typeof cfViewer === "string" && cfViewer.trim()) {
+    return stripPort(cfViewer);
+  }
   const xff = req.headers["x-forwarded-for"];
-  return typeof xff === "string" && xff ? xff.split(",")[0].trim() : req.socket?.remoteAddress || "unknown";
+  if (typeof xff === "string" && xff.trim()) {
+    // CloudFront appends the trusted viewer IP on the right; avoid trusting spoofed leftmost entries.
+    const hops = xff.split(",").map((s) => s.trim()).filter(Boolean);
+    if (hops.length >= 2) return hops[hops.length - 2];
+    if (hops.length === 1) return hops[0];
+  }
+  return req.socket?.remoteAddress || "unknown";
 }
 
 function sendJson(res, status, data) {
+  if (res.writableEnded || res.destroyed) return;
   const body = JSON.stringify(data);
   res.writeHead(status, {
+    ...SECURITY_HEADERS,
     "Content-Type": "application/json; charset=utf-8",
     "Cache-Control": "no-store",
     "Content-Length": Buffer.byteLength(body),
@@ -80,28 +91,53 @@ function sendJson(res, status, data) {
   res.end(body);
 }
 
-function readJson(req, maxBytes = 1024) {
+function makeHttpError(message, status) {
+  const err = new Error(message);
+  err.status = status;
+  return err;
+}
+
+function readJson(req, maxBytes = 2048) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
+    let settled = false;
+    let tooLarge = false;
+
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    };
+
     req.on("data", (chunk) => {
       size += chunk.length;
       if (size > maxBytes) {
-        req.destroy();
-        reject(new Error("BODY_TOO_LARGE"));
+        tooLarge = true;
+        chunks.length = 0;
+        req.resume();
         return;
       }
-      chunks.push(chunk);
+      if (!tooLarge) chunks.push(chunk);
     });
+
     req.on("end", () => {
+      if (settled) return;
+      if (tooLarge) return fail(makeHttpError("Request body too large.", 413));
       try {
-        const text = Buffer.concat(chunks).toString("utf8");
-        resolve(text ? JSON.parse(text) : {});
+        const text = Buffer.concat(chunks).toString("utf8").trim();
+        const parsed = text ? JSON.parse(text) : {};
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          return fail(makeHttpError("JSON body must be an object.", 400));
+        }
+        settled = true;
+        resolve(parsed);
       } catch {
-        reject(new Error("INVALID_JSON"));
+        fail(makeHttpError("Invalid JSON body.", 400));
       }
     });
-    req.on("error", reject);
+
+    req.on("error", () => fail(makeHttpError("Request stream error.", 400)));
   });
 }
 
@@ -164,7 +200,7 @@ async function verifyBearerUser(req) {
   const auth = req.headers.authorization || "";
   if (!auth.startsWith("Bearer ") || !BACKEND_URL || !BACKEND_KEY) return null;
   const token = auth.slice(7).trim();
-  if (!token) return null;
+  if (!token || token.length > 4096) return null;
 
   const userClient = createClient(BACKEND_URL, BACKEND_KEY, { webTokenProvider: () => token });
   const { data, error } = await userClient.rpc("whoami");
@@ -175,84 +211,105 @@ function isSameOriginIfPresent(req) {
   const { origin, host } = req.headers;
   if (!origin || !host) return true;
   try {
-    return new URL(origin).host === host;
+    return new URL(origin).host.toLowerCase() === String(host).toLowerCase();
   } catch {
     return false;
   }
 }
 
 const server = http.createServer(async (req, res) => {
-  const { pathname } = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
-
-  if (req.method === "GET" && pathname === "/api/health") {
-    return sendJson(res, 200, { ok: true, region: REGION, model: MODEL_ID });
-  }
-  if (!isSameOriginIfPresent(req)) {
-    return sendJson(res, 403, { error: "Origin not allowed." });
-  }
-
-  if (req.method === "POST" && pathname === "/api/check-handle") {
-    if (isRateLimited(getClientIp(req))) {
-      return sendJson(res, 429, { status: "rate_limited", error: "Slow down and try again in a moment." });
-    }
+  try {
+    let pathname;
     try {
-      const { candidate } = await readJson(req);
-      const { status } = await reviewHandle(candidate);
-      return status === "error"
-        ? sendJson(res, 503, { status: "error", error: "Could not check username right now." })
-        : sendJson(res, 200, { status });
-    } catch (err) {
-      return sendJson(res, 400, { status: "invalid", error: err.message });
+      pathname = new URL(req.url || "/", "http://localhost").pathname;
+    } catch {
+      return sendJson(res, 400, { error: "Invalid request URL." });
     }
-  }
 
-  if (req.method === "POST" && pathname === "/api/claim-handle") {
-    if (isRateLimited(getClientIp(req))) {
-      return sendJson(res, 429, { error: "Too many requests. Try again in a moment." });
+    if (req.method === "GET" && pathname === "/api/health") {
+      return sendJson(res, 200, { ok: true, region: REGION, model: MODEL_ID });
     }
-    if (!adminDb) return sendJson(res, 503, { error: "Backend not configured." });
-    try {
-      const userId = await verifyBearerUser(req);
-      if (!userId) return sendJson(res, 401, { error: "Sign in required." });
+    if (!isSameOriginIfPresent(req)) {
+      return sendJson(res, 403, { error: "Origin not allowed." });
+    }
 
-      const { data: existing } = await adminDb
-        .from("profiles")
-        .select("id, handle, display_name, bio")
-        .eq("id", userId)
-        .maybeSingle();
-      if (existing) return sendJson(res, 200, { profile: existing });
-
-      const { handle } = await readJson(req);
-      const result = await reviewHandle(handle);
-      if (result.status === "taken") return sendJson(res, 409, { status: "taken", error: "That username is already taken." });
-      if (result.status === "blocked") return sendJson(res, 400, { status: "blocked", error: "That username isn't allowed." });
-      if (result.status === "invalid") return sendJson(res, 400, { status: "invalid", error: "Use 3-24 lowercase letters, numbers, or single underscores." });
-      if (result.status !== "available") return sendJson(res, 503, { status: "error", error: "Could not verify username right now. Try again in a moment." });
-
-      const { data: created, error: insErr } = await adminDb
-        .from("profiles")
-        .insert({ id: userId, handle: result.handle, display_name: result.handle })
-        .select("id, handle, display_name, bio")
-        .single();
-      if (insErr) {
-        if (insErr.code === "WRITE_CONFLICT" || insErr.code === "23505") {
-          return sendJson(res, 409, { status: "taken", error: "That username is already taken." });
-        }
-        console.error("profile insert failed:", insErr.code || insErr.message);
-        return sendJson(res, 500, { error: "Could not create profile." });
+    if (req.method === "POST" && pathname === "/api/check-handle") {
+      if (isRateLimited(getClientIp(req))) {
+        return sendJson(res, 429, { status: "rate_limited", error: "Slow down and try again in a moment." });
       }
-      return sendJson(res, 201, { profile: created });
-    } catch (err) {
-      return sendJson(res, 400, { error: err.message });
+      try {
+        const body = await readJson(req, 1024);
+        const { status } = await reviewHandle(body.candidate);
+        return status === "error"
+          ? sendJson(res, 503, { status: "error", error: "Could not check username right now." })
+          : sendJson(res, 200, { status });
+      } catch (err) {
+        return sendJson(res, err.status || 400, { status: "invalid", error: err.message });
+      }
     }
-  }
 
-  if (req.method === "POST" && pathname === "/api/studio/agent") {
-    return handleStudioAgent(req, res, { bedrock, adminDb, verifyBearerUser, readJson, sendJson });
-  }
+    if (req.method === "POST" && pathname === "/api/claim-handle") {
+      if (isRateLimited(getClientIp(req))) {
+        return sendJson(res, 429, { error: "Too many requests. Try again in a moment." });
+      }
+      if (!adminDb) return sendJson(res, 503, { error: "Backend not configured." });
+      try {
+        const userId = await verifyBearerUser(req);
+        if (!userId) return sendJson(res, 401, { error: "Sign in required." });
 
-  return sendJson(res, 404, { error: "Not found." });
+        const { data: existing } = await adminDb
+          .from("profiles")
+          .select("id, handle")
+          .eq("id", userId)
+          .maybeSingle();
+        if (existing) return sendJson(res, 200, { profile: existing });
+
+        const body = await readJson(req, 1024);
+        const result = await reviewHandle(body.handle);
+        if (result.status === "taken") return sendJson(res, 409, { status: "taken", error: "That username is already taken." });
+        if (result.status === "blocked") return sendJson(res, 400, { status: "blocked", error: "That username isn't allowed." });
+        if (result.status === "invalid") return sendJson(res, 400, { status: "invalid", error: "Use 3-24 lowercase letters, numbers, or single underscores." });
+        if (result.status !== "available") return sendJson(res, 503, { status: "error", error: "Could not verify username right now. Try again in a moment." });
+
+        const { data: created, error: insErr } = await adminDb
+          .from("profiles")
+          .insert({ id: userId, handle: result.handle, display_name: result.handle })
+          .select("id, handle")
+          .single();
+        if (insErr) {
+          if (insErr.code === "WRITE_CONFLICT" || insErr.code === "23505") {
+            return sendJson(res, 409, { status: "taken", error: "That username is already taken." });
+          }
+          console.error("profile insert failed:", insErr.code || insErr.message);
+          return sendJson(res, 500, { error: "Could not create profile." });
+        }
+        return sendJson(res, 201, { profile: created });
+      } catch (err) {
+        return sendJson(res, err.status || 400, { error: err.message });
+      }
+    }
+
+    if (req.method === "POST" && pathname === "/api/studio/agent") {
+      return await handleStudioAgent(req, res, {
+        bedrock,
+        adminDb,
+        verifyBearerUser,
+        readJson,
+        sendJson,
+        securityHeaders: SECURITY_HEADERS,
+      });
+    }
+
+    return sendJson(res, 404, { error: "Not found." });
+  } catch (err) {
+    console.error("unhandled server error:", err?.name || err?.message || err);
+    if (!res.headersSent) sendJson(res, 500, { error: "Internal server error." });
+    else if (!res.writableEnded) res.end();
+  }
 });
+
+server.requestTimeout = 60_000;
+server.headersTimeout = 15_000;
 
 server.listen(PORT, HOST, () => {
   console.log(`api server listening on ${HOST}:${PORT}`);

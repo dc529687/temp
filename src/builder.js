@@ -1,10 +1,15 @@
-/* src/builder.js — Lazy-loaded Studio Hub, live static Edit preview, Play/Fullscreen runner, Scenes/Assets/Console dock, and Ergo AI Agent */
+/* src/builder.js
+ * Lazy-loaded desktop Studio Hub, persistent hot-reloading Edit preview,
+ * instant Play/Stop & true Fullscreen runner, Scenes/Assets/Console dock, and Ergo AI Agent.
+ */
 import {
   buildGameHtml,
   decodeStored,
   encodeStored,
+  MAX_CONTENT_LEN,
   playSynthPreview,
   toBase64Utf8,
+  toSpriteUrl,
 } from "./engine.js";
 
 const $ = (id) => document.getElementById(id);
@@ -12,125 +17,271 @@ const $ = (id) => document.getElementById(id);
 const TRASH_ICON =
   '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6M10 11v6M14 11v6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
-// Hub & Project Modals
-const studioProjectsEl = $("studio-projects");
-const btnNewProject = $("btn-new-project");
-const projectModal = $("project-modal");
-const projectForm = $("project-form");
-const projectNameInput = $("project-name-input");
-const projectNameHint = $("project-name-hint");
-const projectError = $("project-error");
-const projectSubmit = $("project-submit");
-const dimCards = document.querySelectorAll(".dim-card");
+const STUDIO_VIEWS_HTML = `
+  <div id="view-studio-hub" class="page-scroll hidden">
+    <div class="profile-container">
+      <div class="hub-head">
+        <h1 class="hub-title">Projects</h1>
+        <button id="btn-new-project" type="button" class="plus-square-btn" aria-label="New project" title="New project">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M8 3.2V12.8M3.2 8H12.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+          </svg>
+        </button>
+      </div>
+      <div id="studio-projects" class="project-grid"></div>
+    </div>
+  </div>
 
-// Shared Delete Modal (project / scene / asset)
-const deleteModal = $("delete-modal");
-const deleteModalTitle = $("delete-modal-title");
-const deleteModalMsg = $("delete-modal-msg");
-const deleteError = $("delete-error");
-const btnCancelDelete = $("btn-cancel-delete");
-const btnConfirmDelete = $("btn-confirm-delete");
+  <div id="view-studio" class="studio-shell hidden">
+    <div class="studio-bar">
+      <div class="studio-bar-left">
+        <button id="btn-studio-projects" type="button" class="icon-btn studio-back" aria-label="Back to projects" title="Projects">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M10.5 3.5L6 8L10.5 12.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+        </button>
+        <span class="studio-sep" aria-hidden="true"></span>
+        <span id="editor-name-sizer" class="studio-name-wrap" data-value="">
+          <input id="editor-project-name" class="studio-name-input" type="text" maxlength="60" size="1" aria-label="Project name" spellcheck="false" />
+        </span>
+        <span id="editor-project-dim" class="dim-badge">2D</span>
+      </div>
+      <div class="studio-bar-right">
+        <span id="editor-save-status" class="studio-status" aria-live="polite"></span>
+      </div>
+    </div>
+    <div class="layout">
+      <aside id="chat-pane" class="chat-pane">
+        <div id="chat-feed" class="chat-feed"></div>
+        <div class="chat-input-wrap">
+          <form id="chat-form" class="chat-box">
+            <textarea id="chat-input" class="chat-input" rows="1" aria-label="Message"></textarea>
+            <div class="chat-bar">
+              <div class="model-wrap">
+                <button id="model-btn" class="model-select" type="button" aria-expanded="false" aria-haspopup="listbox">
+                  <span id="model-label">Amazon Ergo 1.0</span>
+                  <svg class="model-chevron" width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                    <path d="M4 6L8 10L12 6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
+                </button>
+                <div id="model-menu" class="model-menu hidden" role="listbox">
+                  <button type="button" class="model-option active" data-model="us.amazon.ergo-1.0" role="option" aria-selected="true">Amazon Ergo 1.0</button>
+                  <button type="button" class="model-option" data-model="us.amazon.nova-pro-v1:0" role="option" aria-selected="false">Amazon Nova Pro</button>
+                  <button type="button" class="model-option" data-model="us.amazon.nova-lite-v1:0" role="option" aria-selected="false">Amazon Nova Lite</button>
+                </div>
+              </div>
+              <button id="chat-send" class="chat-send" type="submit" aria-label="Send" disabled>
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path d="M3 8H13M9 4L13 8L9 12" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              </button>
+            </div>
+          </form>
+        </div>
+      </aside>
 
-// New Scene Modal
-const itemModal = $("item-modal");
-const itemForm = $("item-form");
-const itemNameInput = $("item-name-input");
-const itemNameHint = $("item-name-hint");
-const itemError = $("item-error");
-const itemSubmit = $("item-submit");
+      <div id="split-v" class="splitter splitter-v" role="separator" aria-orientation="vertical" aria-label="Resize chat panel"></div>
 
-// Studio Editor Bar & Panes
-const viewStudio = $("view-studio");
-const btnStudioProjects = $("btn-studio-projects");
-const editorNameSizer = $("editor-name-sizer");
-const editorProjectName = $("editor-project-name");
-const editorProjectDim = $("editor-project-dim");
-const editorSaveStatus = $("editor-save-status");
+      <main id="workspace-pane" class="workspace-pane">
+        <section id="preview-pane" class="preview-pane"></section>
+        <div id="split-h" class="splitter splitter-h" role="separator" aria-orientation="horizontal" aria-label="Resize bottom dock"></div>
+        <div class="play-bar">
+          <button id="play-btn" class="play-btn" type="button" aria-label="Play" aria-pressed="false">
+            <svg id="icon-play" width="18" height="18" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M4.5 2.75L13 8L4.5 13.25V2.75Z" fill="currentColor" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" />
+            </svg>
+            <svg id="icon-stop" class="hidden" width="18" height="18" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <rect x="3.5" y="3.5" width="9" height="9" rx="1.6" fill="currentColor" />
+            </svg>
+          </button>
+          <button id="btn-fullscreen" class="icon-btn fs-btn" type="button" aria-label="Fullscreen" aria-pressed="false" title="Fullscreen">
+            <svg id="icon-fs-open" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M2.5 6V3.5C2.5 2.95 2.95 2.5 3.5 2.5H6M10 2.5H12.5C13.05 2.5 13.5 2.95 13.5 3.5V6M13.5 10V12.5C13.5 13.05 13.05 13.5 12.5 13.5H10M6 13.5H3.5C2.95 13.5 2.5 13.05 2.5 12.5V10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+            <svg id="icon-fs-close" class="hidden" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M6 2.5V5C6 5.55 5.55 6 5 6H2.5M13.5 6H11C10.45 6 10 5.55 10 5V2.5M10 13.5V11C10 10.45 10.45 10 11 10H13.5M2.5 10H5C5.55 10 6 10.45 6 11V13.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </button>
+        </div>
+        <section id="bottom-pane" class="bottom-pane">
+          <div class="dock-bar">
+            <div class="dock-tabs" role="tablist">
+              <button type="button" class="dock-tab active" data-dtab="scenes" role="tab" aria-selected="true">Scenes</button>
+              <button type="button" class="dock-tab" data-dtab="assets" role="tab" aria-selected="false">Assets</button>
+              <button type="button" class="dock-tab" data-dtab="console" role="tab" aria-selected="false">
+                <span>Console</span>
+                <span id="console-err-badge" class="dock-badge hidden">0</span>
+              </button>
+            </div>
+            <div class="dock-actions">
+              <button id="btn-dock-add" type="button" class="icon-btn dock-icon-btn" aria-label="New scene" title="New scene">
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path d="M8 3.2V12.8M3.2 8H12.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+                </svg>
+              </button>
+              <button id="btn-console-fix" type="button" class="dock-btn dock-btn-accent hidden">Fix with Ergo</button>
+              <button id="btn-console-clear" type="button" class="dock-btn hidden">Clear</button>
+            </div>
+          </div>
 
-const chatPane = $("chat-pane");
-const chatFeed = $("chat-feed");
-const chatForm = $("chat-form");
-const chatInput = $("chat-input");
-const chatSend = $("chat-send");
-const modelBtn = $("model-btn");
-const modelLabel = $("model-label");
-const modelMenu = $("model-menu");
+          <div id="dpanel-scenes" class="dock-split">
+            <div id="scene-list" class="dock-list"></div>
+            <div class="dock-editor">
+              <div id="scene-editor-head" class="dock-editor-head hidden">
+                <span id="scene-editor-title" class="dock-editor-name"></span>
+                <span id="scene-dirty-dot" class="dirty-dot hidden" title="Unsaved changes"></span>
+                <div class="dock-editor-btns">
+                  <button id="btn-scene-entry" type="button" class="dock-btn">Set entry</button>
+                  <button id="btn-scene-save" type="button" class="dock-btn dock-btn-solid" disabled>Save</button>
+                  <button id="btn-scene-del" type="button" class="icon-btn dock-icon-btn" aria-label="Delete scene" title="Delete scene">${TRASH_ICON}</button>
+                </div>
+              </div>
+              <textarea id="scene-code" class="code-editor hidden" spellcheck="false" aria-label="Scene code"></textarea>
+            </div>
+          </div>
 
-const workspacePane = $("workspace-pane");
-let gameFrame = $("game-frame");
-const playBar = workspacePane.querySelector(".play-bar");
-const bottomPane = $("bottom-pane");
-const splitV = $("split-v");
-const splitH = $("split-h");
-const playBtn = $("play-btn");
-const iconPlay = $("icon-play");
-const iconStop = $("icon-stop");
-const btnFullscreen = $("btn-fullscreen");
-const iconFsOpen = $("icon-fs-open");
-const iconFsClose = $("icon-fs-close");
+          <div id="dpanel-assets" class="dock-split hidden">
+            <div id="asset-list" class="dock-list"></div>
+            <div class="dock-editor">
+              <div id="asset-editor-head" class="dock-editor-head hidden">
+                <span id="asset-editor-title" class="dock-editor-name"></span>
+                <span id="asset-dirty-dot" class="dirty-dot hidden" title="Unsaved changes"></span>
+                <span id="asset-editor-kind" class="kind-pill"></span>
+                <div class="dock-editor-btns">
+                  <button id="btn-asset-play" type="button" class="dock-btn hidden">Test</button>
+                  <button id="btn-asset-save" type="button" class="dock-btn dock-btn-solid" disabled>Save</button>
+                  <button id="btn-asset-del" type="button" class="icon-btn dock-icon-btn" aria-label="Delete asset" title="Delete asset">${TRASH_ICON}</button>
+                </div>
+              </div>
+              <div id="asset-preview-wrap" class="asset-preview hidden">
+                <img id="asset-preview-img" class="asset-preview-img" alt="Sprite preview" />
+              </div>
+              <textarea id="asset-code" class="code-editor hidden" spellcheck="false" aria-label="Asset content"></textarea>
+            </div>
+          </div>
 
-// Bottom Dock (Scenes / Assets / Console)
-const dockTabs = document.querySelectorAll(".dock-tab");
-const dpanelScenes = $("dpanel-scenes");
-const dpanelAssets = $("dpanel-assets");
-const dpanelConsole = $("dpanel-console");
-const btnDockAdd = $("btn-dock-add");
-const btnConsoleFix = $("btn-console-fix");
-const btnConsoleClear = $("btn-console-clear");
-const consoleErrBadge = $("console-err-badge");
-const consoleFeed = $("console-feed");
+          <div id="dpanel-console" class="console-panel hidden">
+            <div id="console-feed" class="console-feed"></div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+`;
 
-const sceneListEl = $("scene-list");
-const sceneEditorHead = $("scene-editor-head");
-const sceneEditorTitle = $("scene-editor-title");
-const btnSceneEntry = $("btn-scene-entry");
-const btnSceneSave = $("btn-scene-save");
-const btnSceneDel = $("btn-scene-del");
-const sceneCodeEl = $("scene-code");
+const STUDIO_MODALS_HTML = `
+  <div id="project-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="project-modal-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="project-modal-title">New project</h2>
+        <button type="button" class="icon-btn icon-close" data-close-modal="project-modal" aria-label="Close">×</button>
+      </div>
+      <form id="project-form" class="modal-form" novalidate>
+        <div class="field">
+          <label for="project-name-input">Project name</label>
+          <input id="project-name-input" type="text" maxlength="60" autocomplete="off" placeholder="Untitled game" aria-describedby="project-name-hint" />
+          <p id="project-name-hint" class="field-hint hidden"></p>
+        </div>
+        <div class="field">
+          <label>Mode</label>
+          <div class="dim-grid" role="radiogroup" aria-label="Project dimension">
+            <button type="button" class="dim-card active" data-dim="2d" role="radio" aria-checked="true">
+              <svg width="18" height="18" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <rect x="2.5" y="2.5" width="11" height="11" rx="2" stroke="currentColor" stroke-width="1.5" />
+              </svg>
+              <span>2D</span>
+            </button>
+            <button type="button" class="dim-card" data-dim="3d" role="radio" aria-checked="false">
+              <svg width="18" height="18" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M8 1.8L13.5 4.9V11.1L8 14.2L2.5 11.1V4.9L8 1.8Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />
+                <path d="M2.5 4.9L8 8L13.5 4.9M8 8V14.2" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />
+              </svg>
+              <span>3D</span>
+            </button>
+          </div>
+        </div>
+        <p id="project-error" class="form-error hidden" role="alert"></p>
+        <button id="project-submit" type="submit" class="h-btn h-btn-solid btn-full">Create project</button>
+      </form>
+    </div>
+  </div>
 
-const assetListEl = $("asset-list");
-const assetEditorHead = $("asset-editor-head");
-const assetEditorTitle = $("asset-editor-title");
-const assetEditorKind = $("asset-editor-kind");
-const btnAssetPlay = $("btn-asset-play");
-const btnAssetSave = $("btn-asset-save");
-const btnAssetDel = $("btn-asset-del");
-const assetPreviewWrap = $("asset-preview-wrap");
-const assetPreviewImg = $("asset-preview-img");
-const assetCodeEl = $("asset-code");
+  <div id="delete-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="delete-modal-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="delete-modal-title">Delete project</h2>
+        <button type="button" class="icon-btn icon-close" data-close-modal="delete-modal" aria-label="Close">×</button>
+      </div>
+      <p id="delete-modal-msg" class="modal-body-text">Are you sure you want to permanently delete this project?</p>
+      <p id="delete-error" class="form-error hidden" role="alert"></p>
+      <div class="modal-actions">
+        <button id="btn-cancel-delete" type="button" class="h-btn h-btn-ghost" data-close-modal="delete-modal">Cancel</button>
+        <button id="btn-confirm-delete" type="button" class="h-btn h-btn-danger">Delete</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="item-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="item-modal-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="item-modal-title">New scene</h2>
+        <button type="button" class="icon-btn icon-close" data-close-modal="item-modal" aria-label="Close">×</button>
+      </div>
+      <form id="item-form" class="modal-form" novalidate>
+        <div class="field">
+          <label for="item-name-input">Scene name</label>
+          <input id="item-name-input" type="text" maxlength="60" autocomplete="off" placeholder="Level 2" aria-describedby="item-name-hint" />
+          <p id="item-name-hint" class="field-hint hidden"></p>
+        </div>
+        <p id="item-error" class="form-error hidden" role="alert"></p>
+        <button id="item-submit" type="submit" class="h-btn h-btn-solid btn-full">Create scene</button>
+      </form>
+    </div>
+  </div>
+`;
 
 let ctx = null;
 let initialized = false;
+let dom = {};
+
 let loadedForUser = null;
 let projects = [];
 let activeProject = null;
 let scenes = [];
 let assets = [];
+const sceneDrafts = new Map();
+const assetDrafts = new Map();
+
 let selectedSceneId = null;
 let selectedAssetId = null;
 let dockTab = "scenes";
 let selectedDim = "2d";
 let selectedModel = "us.amazon.ergo-1.0";
-let pendingDelete = null; // { kind: "project" | "scene" | "asset", item }
+let pendingDelete = null;
 let statusTimer = null;
 let previewTimer = null;
+let syncTimer = null;
+let syncPending = false;
+let openSeq = 0;
+
 let isPlaying = false;
 let isFullscreen = false;
 let isSending = false;
 let agentAbort = null;
-let gameBlobUrl = null;
+
+// Dual-frame architecture: persistent editFrame (hot-updated via postMessage) + on-demand playFrame.
+let editFrame = null;
+let editFrameReady = false;
+let editFrameProjectId = null;
+let pendingEditPayload = null;
+let playFrame = null;
+
+// Console incremental state
 let consoleLogs = [];
 let runtimeErrors = [];
-
-const SLUG_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789";
-
-function makeProjectSlug(len = 10) {
-  const bytes = new Uint8Array(len);
-  crypto.getRandomValues(bytes);
-  let out = "";
-  for (let i = 0; i < len; i++) out += SLUG_CHARS[bytes[i] % SLUG_CHARS.length];
-  return out;
-}
+let consoleNeedsFullRender = true;
+let consolePendingNodes = [];
+let consoleRaf = 0;
 
 function formatRelativeTime(iso) {
   const diff = Math.max(0, Date.now() - Date.parse(iso || ""));
@@ -147,104 +298,200 @@ function formatRelativeTime(iso) {
 
 function showStatus(msg) {
   clearTimeout(statusTimer);
-  editorSaveStatus.textContent = msg;
+  dom.editorSaveStatus.textContent = msg;
   if (msg) {
     statusTimer = setTimeout(() => {
-      editorSaveStatus.textContent = "";
+      dom.editorSaveStatus.textContent = "";
     }, 1800);
   }
 }
 
+function setFieldError(inputEl, hintEl, msg) {
+  inputEl.classList.toggle("input-bad", Boolean(msg));
+  inputEl.setAttribute("aria-invalid", msg ? "true" : "false");
+  hintEl.textContent = msg || "";
+  hintEl.className = msg ? "field-hint is-bad" : "field-hint hidden";
+}
+
+function setError(el, msg) {
+  el.textContent = msg || "";
+  el.classList.toggle("hidden", !msg);
+}
+
 function syncNameWidth() {
-  editorNameSizer.dataset.value = editorProjectName.value || " ";
+  dom.editorNameSizer.dataset.value = dom.editorProjectName.value || " ";
+}
+
+function syncChatSendState() {
+  dom.chatSend.disabled = isSending || !dom.chatInput.value.trim();
 }
 
 function autoResizeInput() {
-  chatInput.style.height = "auto";
-  chatInput.style.height = `${Math.min(chatInput.scrollHeight, 220)}px`;
+  if (!dom.chatInput.offsetParent) {
+    dom.chatInput.style.height = "";
+    syncChatSendState();
+    return;
+  }
+  dom.chatInput.style.height = "auto";
+  const h = dom.chatInput.scrollHeight;
+  if (h > 0) dom.chatInput.style.height = `${Math.min(h, 220)}px`;
+  syncChatSendState();
 }
 
-// ---------- Game Viewport (Static Edit Preview vs. Live Play + Optional Fullscreen) ----------
+function getEffectiveScenes() {
+  return scenes.map((s) => ({
+    name: s.name,
+    is_entry: Boolean(s.is_entry),
+    code: sceneDrafts.has(s.id) ? sceneDrafts.get(s.id) : s.code || "",
+  }));
+}
+
+function getEffectiveAssets() {
+  return assets.map((a) => ({
+    name: a.name,
+    kind: a.kind,
+    content: assetDrafts.has(a.id) ? assetDrafts.get(a.id) : a.content || "",
+  }));
+}
+
+function updateSceneDirtyUI() {
+  const s = scenes.find((x) => x.id === selectedSceneId);
+  const dirty = Boolean(s && sceneDrafts.has(s.id) && sceneDrafts.get(s.id) !== (s.code || ""));
+  dom.btnSceneSave.disabled = !dirty;
+  dom.sceneDirtyDot.classList.toggle("hidden", !dirty);
+}
+
+function updateAssetDirtyUI() {
+  const a = assets.find((x) => x.id === selectedAssetId);
+  const dirty = Boolean(a && assetDrafts.has(a.id) && assetDrafts.get(a.id) !== (a.content || ""));
+  dom.btnAssetSave.disabled = !dirty;
+  dom.assetDirtyDot.classList.toggle("hidden", !dirty);
+}
+
+// ---------- Persistent Edit Frame & On-Demand Play Frame ----------
 function setPlayingUI(next) {
   isPlaying = Boolean(next);
-  playBtn.classList.toggle("is-playing", isPlaying);
-  playBtn.setAttribute("aria-label", isPlaying ? "Stop" : "Play");
-  playBtn.setAttribute("aria-pressed", String(isPlaying));
-  iconPlay.classList.toggle("hidden", isPlaying);
-  iconStop.classList.toggle("hidden", !isPlaying);
+  dom.playBtn.classList.toggle("is-playing", isPlaying);
+  dom.playBtn.setAttribute("aria-label", isPlaying ? "Stop" : "Play");
+  dom.playBtn.setAttribute("aria-pressed", String(isPlaying));
+  dom.iconPlay.classList.toggle("hidden", isPlaying);
+  dom.iconStop.classList.toggle("hidden", !isPlaying);
 }
 
 function setFullscreen(next) {
   isFullscreen = Boolean(next);
-  viewStudio.classList.toggle("is-fullscreen", isFullscreen);
-  btnFullscreen.setAttribute("aria-pressed", String(isFullscreen));
-  btnFullscreen.setAttribute("aria-label", isFullscreen ? "Exit fullscreen" : "Fullscreen");
-  btnFullscreen.title = isFullscreen ? "Exit fullscreen" : "Fullscreen";
-  iconFsOpen.classList.toggle("hidden", isFullscreen);
-  iconFsClose.classList.toggle("hidden", !isFullscreen);
+  if (ctx) ctx.setAppFullscreen(isFullscreen);
+  dom.btnFullscreen.setAttribute("aria-pressed", String(isFullscreen));
+  dom.btnFullscreen.setAttribute("aria-label", isFullscreen ? "Exit fullscreen" : "Fullscreen");
+  dom.btnFullscreen.title = isFullscreen ? "Exit fullscreen" : "Fullscreen";
+  dom.iconFsOpen.classList.toggle("hidden", isFullscreen);
+  dom.iconFsClose.classList.toggle("hidden", !isFullscreen);
 }
 
-function syncUnsavedEditsInMemory() {
-  const sc = scenes.find((s) => s.id === selectedSceneId);
-  if (sc && !sceneCodeEl.classList.contains("hidden")) sc.code = sceneCodeEl.value;
-  const as = assets.find((a) => a.id === selectedAssetId);
-  if (as && !assetCodeEl.classList.contains("hidden")) as.content = assetCodeEl.value;
+function createBlobIframe(html, title) {
+  const url = URL.createObjectURL(new Blob([html], { type: "text/html" }));
+  const frame = document.createElement("iframe");
+  frame.className = "game-frame";
+  frame.setAttribute("sandbox", "allow-scripts");
+  frame.title = title;
+  let revoked = false;
+  const revoke = () => {
+    if (revoked) return;
+    revoked = true;
+    URL.revokeObjectURL(url);
+  };
+  frame.addEventListener("load", revoke, { once: true });
+  frame.__revokeBlob = revoke;
+  frame.src = url;
+  return frame;
 }
 
-function swapFrame(srcUrl) {
-  const next = document.createElement("iframe");
-  next.id = "game-frame";
-  next.className = srcUrl ? "game-frame" : "game-frame hidden";
-  next.setAttribute("sandbox", "allow-scripts");
-  next.title = "Game preview";
-  if (srcUrl) next.src = srcUrl;
-  gameFrame.replaceWith(next);
-  gameFrame = next;
+function destroyFrame(frame) {
+  if (!frame) return;
+  try {
+    frame.contentWindow?.postMessage({ __studioHost: true, type: "dispose" }, "*");
+  } catch (_) {}
+  if (typeof frame.__revokeBlob === "function") frame.__revokeBlob();
+  frame.remove();
 }
 
-function mountFrame(mode) {
-  if (!activeProject) return;
-  syncUnsavedEditsInMemory();
+function buildEditUpdatePayload() {
   const selScene = scenes.find((s) => s.id === selectedSceneId);
+  return {
+    __studioHost: true,
+    type: "update",
+    scenes: getEffectiveScenes(),
+    assets: getEffectiveAssets(),
+    previewSceneName: selScene ? selScene.name : "",
+  };
+}
+
+function pushEditPreview() {
+  if (!activeProject) return;
+  const payload = buildEditUpdatePayload();
+
+  if (editFrame && editFrameProjectId === activeProject.id) {
+    if (editFrameReady && editFrame.contentWindow) {
+      editFrame.contentWindow.postMessage(payload, "*");
+      pendingEditPayload = null;
+    } else {
+      pendingEditPayload = payload;
+    }
+    return;
+  }
+
+  destroyFrame(editFrame);
+  editFrameReady = false;
+  editFrameProjectId = activeProject.id;
+  pendingEditPayload = null;
+
   const html = buildGameHtml({
     project: activeProject,
-    scenes,
-    assets,
-    mode,
-    previewSceneName: selScene ? selScene.name : "",
+    scenes: payload.scenes,
+    assets: payload.assets,
+    mode: "edit",
+    previewSceneName: payload.previewSceneName,
   });
-  if (gameBlobUrl) URL.revokeObjectURL(gameBlobUrl);
-  gameBlobUrl = URL.createObjectURL(new Blob([html], { type: "text/html" }));
-  swapFrame(gameBlobUrl);
+  editFrame = createBlobIframe(html, "Scene editor preview");
+  if (isPlaying) editFrame.classList.add("hidden");
+  dom.previewPane.appendChild(editFrame);
 }
 
-function unmountFrame() {
+function unmountAllFrames() {
   clearTimeout(previewTimer);
-  swapFrame("");
-  if (gameBlobUrl) {
-    URL.revokeObjectURL(gameBlobUrl);
-    gameBlobUrl = null;
-  }
+  clearTimeout(syncTimer);
+  syncPending = false;
+  destroyFrame(playFrame);
+  playFrame = null;
+  destroyFrame(editFrame);
+  editFrame = null;
+  editFrameReady = false;
+  editFrameProjectId = null;
+  pendingEditPayload = null;
 }
 
-function renderStaticPreview() {
-  if (!activeProject || isPlaying) return;
-  mountFrame("edit");
-}
-
-function scheduleLivePreview(validateJs) {
+function scheduleLivePreview() {
   if (!activeProject || isPlaying) return;
   clearTimeout(previewTimer);
   previewTimer = setTimeout(() => {
-    if (validateJs) {
-      try {
-        new Function("g", sceneCodeEl.value);
-      } catch {
-        return; // Wait until the line being typed is valid JS.
-      }
-    }
-    renderStaticPreview();
-  }, 350);
+    previewTimer = null;
+    pushEditPreview();
+  }, 260);
+}
+
+function scheduleCoalescedSync() {
+  syncPending = true;
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(() => flushCoalescedSync(), 150);
+}
+
+function flushCoalescedSync() {
+  if (!syncPending) return;
+  clearTimeout(syncTimer);
+  syncPending = false;
+  if (!activeProject) return;
+  if (isPlaying) startGame();
+  else pushEditPreview();
 }
 
 function startGame() {
@@ -252,74 +499,164 @@ function startGame() {
   clearTimeout(previewTimer);
   clearConsole();
   setPlayingUI(true);
-  mountFrame("play");
+  if (editFrame) editFrame.classList.add("hidden");
+  destroyFrame(playFrame);
+  const html = buildGameHtml({
+    project: activeProject,
+    scenes: getEffectiveScenes(),
+    assets: getEffectiveAssets(),
+    mode: "play",
+  });
+  playFrame = createBlobIframe(html, "Game player");
+  dom.previewPane.appendChild(playFrame);
 }
 
 function stopGame() {
   setPlayingUI(false);
-  if (activeProject) renderStaticPreview();
-  else unmountFrame();
+  destroyFrame(playFrame);
+  playFrame = null;
+  if (activeProject) {
+    if (editFrame && editFrameProjectId === activeProject.id) {
+      editFrame.classList.remove("hidden");
+      pushEditPreview();
+    } else {
+      pushEditPreview();
+    }
+  } else {
+    unmountAllFrames();
+  }
+}
+
+export function setStudioSubView(view) {
+  if (!initialized) return;
+  dom.viewStudioHub.classList.toggle("hidden", view !== "studio-hub");
+  dom.viewStudio.classList.toggle("hidden", view !== "studio");
 }
 
 export function leaveStudio() {
+  if (!initialized) return;
+  openSeq++;
   if (agentAbort) agentAbort.abort();
+  isSending = false;
   setFullscreen(false);
   setPlayingUI(false);
-  unmountFrame();
+  unmountAllFrames();
+  activeProject = null;
+  scenes = [];
+  assets = [];
+  sceneDrafts.clear();
+  assetDrafts.clear();
+  selectedSceneId = null;
+  selectedAssetId = null;
+  syncChatSendState();
 }
 
-// ---------- Console ----------
-function renderConsole() {
-  consoleFeed.innerHTML = "";
-  for (const entry of consoleLogs) {
-    const line = document.createElement("div");
-    line.className = `console-line${entry.level === "error" ? " is-error" : entry.level === "warn" ? " is-warn" : ""}`;
-    line.textContent = entry.text;
-    consoleFeed.appendChild(line);
-  }
-  consoleFeed.parentElement.scrollTop = consoleFeed.parentElement.scrollHeight;
+// ---------- Incremental rAF Console ----------
+function makeConsoleLineEl(entry) {
+  const line = document.createElement("div");
+  line.className = `console-line${entry.level === "error" ? " is-error" : entry.level === "warn" ? " is-warn" : ""}`;
+  line.textContent = entry.text;
+  return line;
+}
+
+function updateConsoleBadge() {
   const errCount = runtimeErrors.length;
-  consoleErrBadge.textContent = String(errCount);
-  consoleErrBadge.classList.toggle("hidden", errCount === 0);
-  btnConsoleFix.classList.toggle("hidden", dockTab !== "console" || errCount === 0);
+  dom.consoleErrBadge.textContent = String(errCount);
+  dom.consoleErrBadge.classList.toggle("hidden", errCount === 0);
+  dom.btnConsoleFix.classList.toggle("hidden", dockTab !== "console" || errCount === 0);
+}
+
+function flushConsoleDOM() {
+  consoleRaf = 0;
+  updateConsoleBadge();
+  if (dockTab !== "console") return;
+
+  if (consoleNeedsFullRender) {
+    consoleNeedsFullRender = false;
+    consolePendingNodes = [];
+    dom.consoleFeed.innerHTML = "";
+    if (!consoleLogs.length) {
+      const empty = document.createElement("div");
+      empty.className = "dock-empty";
+      empty.textContent = "No logs yet";
+      dom.consoleFeed.appendChild(empty);
+      return;
+    }
+    const frag = document.createDocumentFragment();
+    for (const entry of consoleLogs) frag.appendChild(makeConsoleLineEl(entry));
+    dom.consoleFeed.appendChild(frag);
+    dom.consoleFeed.parentElement.scrollTop = dom.consoleFeed.parentElement.scrollHeight;
+    return;
+  }
+
+  if (!consolePendingNodes.length) return;
+  const emptyHint = dom.consoleFeed.querySelector(".dock-empty");
+  if (emptyHint) emptyHint.remove();
+  const frag = document.createDocumentFragment();
+  for (const entry of consolePendingNodes) frag.appendChild(makeConsoleLineEl(entry));
+  consolePendingNodes = [];
+  dom.consoleFeed.appendChild(frag);
+  while (dom.consoleFeed.childElementCount > 200) {
+    dom.consoleFeed.firstElementChild.remove();
+  }
+  dom.consoleFeed.parentElement.scrollTop = dom.consoleFeed.parentElement.scrollHeight;
+}
+
+function scheduleConsoleFlush() {
+  if (consoleRaf) return;
+  consoleRaf = requestAnimationFrame(flushConsoleDOM);
 }
 
 function pushConsole(level, text) {
   const clean = String(text || "");
-  consoleLogs.push({ level, text: clean });
+  const entry = { level, text: clean };
+  consoleLogs.push(entry);
   if (consoleLogs.length > 200) consoleLogs.shift();
   if (level === "error") {
     runtimeErrors.push(clean);
     if (runtimeErrors.length > 20) runtimeErrors.shift();
   }
-  renderConsole();
+  if (dockTab === "console" && !consoleNeedsFullRender) {
+    consolePendingNodes.push(entry);
+  } else {
+    consoleNeedsFullRender = true;
+  }
+  scheduleConsoleFlush();
 }
 
 function clearConsole() {
   consoleLogs = [];
   runtimeErrors = [];
-  renderConsole();
+  consolePendingNodes = [];
+  consoleNeedsFullRender = true;
+  if (consoleRaf) {
+    cancelAnimationFrame(consoleRaf);
+    consoleRaf = 0;
+  }
+  flushConsoleDOM();
 }
 
 // ---------- Dock Tabs, Scenes & Assets ----------
 function setDockTab(tab) {
   dockTab = tab;
-  dockTabs.forEach((b) => {
+  dom.dockTabs.forEach((b) => {
     const active = b.dataset.dtab === tab;
     b.classList.toggle("active", active);
     b.setAttribute("aria-selected", String(active));
   });
-  dpanelScenes.classList.toggle("hidden", tab !== "scenes");
-  dpanelAssets.classList.toggle("hidden", tab !== "assets");
-  dpanelConsole.classList.toggle("hidden", tab !== "console");
+  dom.dpanelScenes.classList.toggle("hidden", tab !== "scenes");
+  dom.dpanelAssets.classList.toggle("hidden", tab !== "assets");
+  dom.dpanelConsole.classList.toggle("hidden", tab !== "console");
 
-  btnDockAdd.classList.toggle("hidden", tab !== "scenes");
-  btnConsoleClear.classList.toggle("hidden", tab !== "console");
-  btnConsoleFix.classList.toggle("hidden", tab !== "console" || runtimeErrors.length === 0);
+  dom.btnDockAdd.classList.toggle("hidden", tab !== "scenes");
+  dom.btnConsoleClear.classList.toggle("hidden", tab !== "console");
+  updateConsoleBadge();
+  if (tab === "console") flushConsoleDOM();
 }
 
 function renderSceneList() {
-  sceneListEl.innerHTML = "";
+  dom.sceneListEl.innerHTML = "";
+  const frag = document.createDocumentFragment();
   for (const s of scenes) {
     const btn = document.createElement("button");
     btn.type = "button";
@@ -330,7 +667,12 @@ function renderSceneList() {
     name.textContent = s.name;
     btn.appendChild(name);
 
-    if (s.is_entry) {
+    if (sceneDrafts.has(s.id) && sceneDrafts.get(s.id) !== (s.code || "")) {
+      const dirty = document.createElement("span");
+      dirty.className = "dirty-dot";
+      dirty.title = "Unsaved changes";
+      btn.appendChild(dirty);
+    } else if (s.is_entry) {
       const dot = document.createElement("span");
       dot.className = "entry-dot";
       dot.title = "Entry scene";
@@ -338,29 +680,37 @@ function renderSceneList() {
     }
 
     btn.addEventListener("click", () => selectScene(s.id, true));
-    sceneListEl.appendChild(btn);
+    frag.appendChild(btn);
   }
+  dom.sceneListEl.appendChild(frag);
 }
 
 function selectScene(id, refreshPreview = false) {
   selectedSceneId = id;
   renderSceneList();
   const s = scenes.find((x) => x.id === id) || null;
-  sceneEditorHead.classList.toggle("hidden", !s);
-  sceneCodeEl.classList.toggle("hidden", !s);
+  dom.sceneEditorHead.classList.toggle("hidden", !s);
+  dom.sceneCodeEl.classList.toggle("hidden", !s);
   if (!s) return;
-  sceneEditorTitle.textContent = s.name;
-  btnSceneEntry.classList.toggle("hidden", Boolean(s.is_entry));
-  sceneCodeEl.value = s.code || "";
-  if (refreshPreview && !isPlaying) renderStaticPreview();
+  dom.sceneEditorTitle.textContent = s.name;
+  dom.btnSceneEntry.classList.toggle("hidden", Boolean(s.is_entry));
+  dom.sceneCodeEl.value = sceneDrafts.has(s.id) ? sceneDrafts.get(s.id) : s.code || "";
+  updateSceneDirtyUI();
+  if (refreshPreview && !isPlaying) pushEditPreview();
 }
 
 async function saveActiveScene() {
   const s = scenes.find((x) => x.id === selectedSceneId);
   if (!s || !ctx) return;
+  const code = dom.sceneCodeEl.value;
+  if (code === (s.code || "") && !sceneDrafts.has(s.id)) return;
+  if (code.length > MAX_CONTENT_LEN) {
+    showStatus(`Too large (max ${MAX_CONTENT_LEN} chars)`);
+    return;
+  }
   const backend = await ctx.getBackend().catch(() => null);
   if (!backend) return;
-  const code = sceneCodeEl.value;
+  dom.btnSceneSave.disabled = true;
   const now = new Date().toISOString();
   const { error } = await backend
     .from("project_scenes")
@@ -368,13 +718,21 @@ async function saveActiveScene() {
     .eq("id", s.id);
   if (error) {
     showStatus("Could not save scene");
+    updateSceneDirtyUI();
     return;
   }
   s.code = code;
   s.updated_at = now;
+  sceneDrafts.delete(s.id);
+  renderSceneList();
+  updateSceneDirtyUI();
   showStatus("Saved");
   if (isPlaying) startGame();
-  else renderStaticPreview();
+  else if (previewTimer) {
+    clearTimeout(previewTimer);
+    previewTimer = null;
+    pushEditPreview();
+  }
 }
 
 async function setSceneAsEntry() {
@@ -382,35 +740,40 @@ async function setSceneAsEntry() {
   if (!s || !activeProject || !ctx) return;
   const backend = await ctx.getBackend().catch(() => null);
   if (!backend) return;
-  await backend.from("project_scenes").update({ is_entry: false }).eq("project_id", activeProject.id);
-  const { error } = await backend.from("project_scenes").update({ is_entry: true }).eq("id", s.id);
-  if (error) return;
+  const { error } = await backend.rpc("set_entry_scene", { p_scene_id: s.id });
+  if (error) {
+    showStatus("Could not update entry");
+    return;
+  }
   scenes.forEach((x) => (x.is_entry = x.id === s.id));
-  selectScene(s.id);
+  selectScene(s.id, false);
   showStatus("Entry updated");
 }
 
 function updateSpritePreview(kind, content) {
   if (kind !== "sprite") {
-    assetPreviewWrap.classList.add("hidden");
+    dom.assetPreviewWrap.classList.add("hidden");
     return;
   }
-  const raw = String(content || "").trim();
-  const url = raw.startsWith("data:image/")
-    ? raw
-    : raw.startsWith("<svg")
-      ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(raw)}`
-      : "";
+  const url = toSpriteUrl(content);
   if (!url) {
-    assetPreviewWrap.classList.add("hidden");
+    dom.assetPreviewWrap.classList.add("hidden");
     return;
   }
-  assetPreviewImg.src = url;
-  assetPreviewWrap.classList.remove("hidden");
+  dom.assetPreviewImg.src = url;
+  dom.assetPreviewWrap.classList.remove("hidden");
 }
 
 function renderAssetList() {
-  assetListEl.innerHTML = "";
+  dom.assetListEl.innerHTML = "";
+  if (!assets.length) {
+    const empty = document.createElement("div");
+    empty.className = "dock-empty";
+    empty.textContent = "No assets yet";
+    dom.assetListEl.appendChild(empty);
+    return;
+  }
+  const frag = document.createDocumentFragment();
   for (const a of assets) {
     const btn = document.createElement("button");
     btn.type = "button";
@@ -426,123 +789,111 @@ function renderAssetList() {
 
     btn.append(name, pill);
     btn.addEventListener("click", () => selectAsset(a.id));
-    assetListEl.appendChild(btn);
+    frag.appendChild(btn);
   }
+  dom.assetListEl.appendChild(frag);
 }
 
 function selectAsset(id) {
   selectedAssetId = id;
   renderAssetList();
   const a = assets.find((x) => x.id === id) || null;
-  assetEditorHead.classList.toggle("hidden", !a);
-  assetCodeEl.classList.toggle("hidden", !a);
+  dom.assetEditorHead.classList.toggle("hidden", !a);
+  dom.assetCodeEl.classList.toggle("hidden", !a);
   if (!a) {
-    assetPreviewWrap.classList.add("hidden");
+    dom.assetPreviewWrap.classList.add("hidden");
     return;
   }
-  assetEditorTitle.textContent = a.name;
-  assetEditorKind.textContent = a.kind;
-  btnAssetPlay.classList.toggle("hidden", a.kind !== "sound");
-  assetCodeEl.value = a.content || "";
-  updateSpritePreview(a.kind, a.content);
+  dom.assetEditorTitle.textContent = a.name;
+  dom.assetEditorKind.textContent = a.kind;
+  dom.btnAssetPlay.classList.toggle("hidden", a.kind !== "sound");
+  const val = assetDrafts.has(a.id) ? assetDrafts.get(a.id) : a.content || "";
+  dom.assetCodeEl.value = val;
+  updateSpritePreview(a.kind, val);
+  updateAssetDirtyUI();
 }
 
 async function saveActiveAsset() {
   const a = assets.find((x) => x.id === selectedAssetId);
   if (!a || !ctx) return;
+  const content = dom.assetCodeEl.value;
+  if (content === (a.content || "") && !assetDrafts.has(a.id)) return;
+  if (content.length > MAX_CONTENT_LEN) {
+    showStatus(`Too large (max ${MAX_CONTENT_LEN} chars)`);
+    return;
+  }
+  const encoded = encodeStored(a.kind, content);
+  if (content.trim() && !encoded) {
+    showStatus("Invalid asset content");
+    return;
+  }
   const backend = await ctx.getBackend().catch(() => null);
   if (!backend) return;
-  const content = assetCodeEl.value;
+  dom.btnAssetSave.disabled = true;
   const now = new Date().toISOString();
   const { error } = await backend
     .from("project_assets")
-    .update({ content: encodeStored(a.kind, content), updated_at: now })
+    .update({ content: encoded, updated_at: now })
     .eq("id", a.id);
   if (error) {
     showStatus("Could not save asset");
+    updateAssetDirtyUI();
     return;
   }
   a.content = content;
   a.updated_at = now;
+  assetDrafts.delete(a.id);
   updateSpritePreview(a.kind, content);
+  updateAssetDirtyUI();
   showStatus("Saved");
   if (isPlaying) startGame();
-  else renderStaticPreview();
+  else if (previewTimer) {
+    clearTimeout(previewTimer);
+    previewTimer = null;
+    pushEditPreview();
+  }
 }
 
-// ---------- New Scene Modal ----------
-function setItemNameError(msg) {
-  itemNameInput.classList.toggle("input-bad", Boolean(msg));
-  itemNameHint.textContent = msg || "";
-  itemNameHint.className = msg ? "field-hint is-bad" : "field-hint hidden";
-}
-
-function openSceneModal() {
-  itemNameInput.value = "";
-  setItemNameError("");
-  itemError.textContent = "";
-  itemError.classList.add("hidden");
-  itemModal.classList.remove("hidden");
-  itemNameInput.focus();
-}
-
-function closeSceneModal() {
-  itemModal.classList.add("hidden");
-}
-
-// ---------- Project Modal & Shared Delete Modal ----------
+// ---------- Modals ----------
 function setDimension(dim) {
   selectedDim = dim === "3d" ? "3d" : "2d";
-  dimCards.forEach((card) => {
+  dom.dimCards.forEach((card) => {
     const active = card.dataset.dim === selectedDim;
     card.classList.toggle("active", active);
     card.setAttribute("aria-checked", String(active));
   });
 }
 
-function setProjectNameError(msg) {
-  projectNameInput.classList.toggle("input-bad", Boolean(msg));
-  projectNameHint.textContent = msg || "";
-  projectNameHint.className = msg ? "field-hint is-bad" : "field-hint hidden";
+function openSceneModal() {
+  dom.itemNameInput.value = "";
+  setFieldError(dom.itemNameInput, dom.itemNameHint, "");
+  setError(dom.itemError, "");
+  ctx.openModal("item-modal", dom.itemNameInput);
 }
 
 function openProjectModal() {
-  projectNameInput.value = "";
-  setProjectNameError("");
+  dom.projectNameInput.value = "";
+  setFieldError(dom.projectNameInput, dom.projectNameHint, "");
   setDimension("2d");
-  projectError.textContent = "";
-  projectError.classList.add("hidden");
-  projectModal.classList.remove("hidden");
-  projectNameInput.focus();
-}
-
-function closeProjectModal() {
-  projectModal.classList.add("hidden");
+  setError(dom.projectError, "");
+  ctx.openModal("project-modal", dom.projectNameInput);
 }
 
 function openDeleteModal(kind, item) {
   pendingDelete = { kind, item };
   const label = kind === "scene" ? "scene" : kind === "asset" ? "asset" : "project";
-  deleteModalTitle.textContent = `Delete ${label}`;
-  deleteModalMsg.textContent = `Are you sure you want to permanently delete "${item.name}"?`;
-  deleteError.textContent = "";
-  deleteError.classList.add("hidden");
-  btnConfirmDelete.disabled = false;
-  deleteModal.classList.remove("hidden");
-  btnCancelDelete.focus();
-}
-
-function closeDeleteModal() {
-  pendingDelete = null;
-  deleteModal.classList.add("hidden");
+  dom.deleteModalTitle.textContent = `Delete ${label}`;
+  dom.deleteModalMsg.textContent = `Are you sure you want to permanently delete "${item.name}"?`;
+  setError(dom.deleteError, "");
+  dom.btnConfirmDelete.disabled = false;
+  ctx.openModal("delete-modal", dom.btnCancelDelete);
 }
 
 async function confirmPendingDelete() {
   if (!pendingDelete || !ctx) return;
   const { kind, item } = pendingDelete;
-  btnConfirmDelete.disabled = true;
-  deleteError.textContent = "";
-  deleteError.classList.add("hidden");
+  dom.btnConfirmDelete.disabled = true;
+  setError(dom.deleteError, "");
   try {
     const backend = await ctx.getBackend().catch(() => null);
     if (!backend) throw new Error("Backend not connected.");
@@ -552,40 +903,40 @@ async function confirmPendingDelete() {
 
     if (kind === "project") {
       projects = projects.filter((p) => p.id !== item.id);
-      if (activeProject && activeProject.id === item.id) {
-        leaveStudio();
-        activeProject = null;
-      }
+      if (activeProject && activeProject.id === item.id) leaveStudio();
       renderHub();
     } else if (kind === "scene") {
       scenes = scenes.filter((s) => s.id !== item.id);
+      sceneDrafts.delete(item.id);
       selectScene(scenes[0] ? scenes[0].id : null, true);
       if (isPlaying) startGame();
     } else if (kind === "asset") {
       assets = assets.filter((a) => a.id !== item.id);
+      assetDrafts.delete(item.id);
       selectAsset(assets[0] ? assets[0].id : null);
       if (isPlaying) startGame();
-      else renderStaticPreview();
+      else pushEditPreview();
     }
-    closeDeleteModal();
+    ctx.closeModal("delete-modal");
   } catch (err) {
-    deleteError.textContent = (err && err.message) || "Could not delete.";
-    deleteError.classList.remove("hidden");
-    btnConfirmDelete.disabled = false;
+    setError(dom.deleteError, (err && err.message) || "Could not delete.");
+    dom.btnConfirmDelete.disabled = false;
   }
 }
 
-// ---------- Hub Rendering ----------
+// ---------- Hub Rendering (Accessible Sibling Buttons) ----------
 function renderHub() {
-  studioProjectsEl.innerHTML = "";
+  dom.studioProjectsEl.innerHTML = "";
   if (projects.length === 0) return;
 
+  const frag = document.createDocumentFragment();
   for (const p of projects) {
     const card = document.createElement("div");
     card.className = "project-card";
-    card.setAttribute("role", "button");
-    card.tabIndex = 0;
-    card.dataset.projectId = p.id;
+
+    const openBtn = document.createElement("button");
+    openBtn.type = "button";
+    openBtn.className = "project-card-open";
 
     const top = document.createElement("div");
     top.className = "project-card-top";
@@ -605,47 +956,44 @@ function renderHub() {
     const time = document.createElement("span");
     time.className = "project-card-time";
     time.textContent = formatRelativeTime(p.updated_at);
+    foot.appendChild(time);
+
+    openBtn.append(top, foot);
+    openBtn.addEventListener("click", () => openProject(p, { pushUrl: true }));
 
     const del = document.createElement("button");
     del.type = "button";
-    del.className = "project-card-del";
+    del.className = "icon-btn project-card-del";
     del.setAttribute("aria-label", `Delete ${p.name}`);
     del.innerHTML = TRASH_ICON;
-    del.addEventListener("click", (e) => {
-      e.stopPropagation();
-      openDeleteModal("project", p);
-    });
+    del.addEventListener("click", () => openDeleteModal("project", p));
 
-    foot.append(time, del);
-    card.append(top, foot);
-    card.addEventListener("click", () => openProject(p, { pushUrl: true }));
-    card.addEventListener("keydown", (e) => {
-      if (e.target === card && (e.key === "Enter" || e.key === " ")) {
-        e.preventDefault();
-        openProject(p, { pushUrl: true });
-      }
-    });
-    studioProjectsEl.appendChild(card);
+    card.append(openBtn, del);
+    frag.appendChild(card);
   }
+  dom.studioProjectsEl.appendChild(frag);
 }
 
-// ---------- Chat Messages & Ergo Streaming Agent ----------
-function appendChatMessage(role, text, toolSummary = []) {
+// ---------- Chat Messages & Coalesced Ergo Agent ----------
+function createChatMessageNode(role, text, toolSummary = []) {
   const wrap = document.createElement("div");
   wrap.className = `chat-msg ${role === "user" ? "is-user" : role === "error" ? "is-error" : "is-ai"}`;
 
   const body = document.createElement("div");
-  body.className = "chat-text";
   body.textContent = text || "";
   wrap.appendChild(body);
 
   if (Array.isArray(toolSummary) && toolSummary.length) {
     appendToolChips(wrap, toolSummary);
   }
-
-  chatFeed.appendChild(wrap);
-  chatFeed.scrollTop = chatFeed.scrollHeight;
   return { wrap, body };
+}
+
+function appendChatMessage(role, text, toolSummary = []) {
+  const msg = createChatMessageNode(role, text, toolSummary);
+  dom.chatFeed.appendChild(msg.wrap);
+  dom.chatFeed.scrollTop = dom.chatFeed.scrollHeight;
+  return msg;
 }
 
 function appendToolChips(container, items) {
@@ -684,6 +1032,8 @@ function appendToolChips(container, items) {
 function applyAgentSync(ev) {
   if (ev.kind === "scene") {
     if (ev.op === "delete") {
+      const removed = scenes.find((s) => s.name === ev.name);
+      if (removed) sceneDrafts.delete(removed.id);
       scenes = scenes.filter((s) => s.name !== ev.name);
       if (!scenes.some((s) => s.id === selectedSceneId)) selectScene(scenes[0] ? scenes[0].id : null, false);
       else renderSceneList();
@@ -692,10 +1042,13 @@ function applyAgentSync(ev) {
       const idx = scenes.findIndex((s) => s.id === ev.record.id || s.name === ev.record.name);
       if (idx >= 0) scenes[idx] = ev.record;
       else scenes.push(ev.record);
+      sceneDrafts.delete(ev.record.id);
       selectScene(ev.record.id, false);
     }
   } else if (ev.kind === "asset") {
     if (ev.op === "delete") {
+      const removed = assets.find((a) => a.name === ev.name);
+      if (removed) assetDrafts.delete(removed.id);
       assets = assets.filter((a) => a.name !== ev.name);
       if (!assets.some((a) => a.id === selectedAssetId)) selectAsset(assets[0] ? assets[0].id : null);
       else renderAssetList();
@@ -703,13 +1056,12 @@ function applyAgentSync(ev) {
       const idx = assets.findIndex((a) => a.id === ev.record.id || a.name === ev.record.name);
       if (idx >= 0) assets[idx] = ev.record;
       else assets.push(ev.record);
+      assetDrafts.delete(ev.record.id);
       if (!selectedAssetId || selectedAssetId === ev.record.id) selectAsset(ev.record.id);
       else renderAssetList();
     }
   }
-  // Watch the static scene preview update live as Ergo builds!
-  if (isPlaying) startGame();
-  else renderStaticPreview();
+  scheduleCoalescedSync();
 }
 
 async function sendAgentPrompt(promptText) {
@@ -717,8 +1069,9 @@ async function sendAgentPrompt(promptText) {
   const text = String(promptText || "").trim();
   if (!text) return;
 
+  const targetProjectId = activeProject.id;
   isSending = true;
-  chatSend.disabled = true;
+  syncChatSendState();
   appendChatMessage("user", text);
 
   const ai = appendChatMessage("assistant", "");
@@ -729,6 +1082,16 @@ async function sendAgentPrompt(promptText) {
 
   const controller = new AbortController();
   agentAbort = controller;
+
+  let pendingDelta = "";
+  let deltaRaf = 0;
+  const flushDelta = () => {
+    deltaRaf = 0;
+    if (!pendingDelta) return;
+    ai.body.textContent += pendingDelta;
+    pendingDelta = "";
+    dom.chatFeed.scrollTop = dom.chatFeed.scrollHeight;
+  };
 
   try {
     const backend = await ctx.getBackend();
@@ -743,7 +1106,7 @@ async function sendAgentPrompt(promptText) {
         Authorization: `Bearer ${token}`,
       },
       body: JSON.stringify({
-        projectId: activeProject.id,
+        projectId: targetProjectId,
         promptB64: toBase64Utf8(text),
         modelId: selectedModel,
         consoleErrorsB64: runtimeErrors.slice(-6).map((errLine) => toBase64Utf8(errLine)),
@@ -778,7 +1141,7 @@ async function sendAgentPrompt(promptText) {
       if (event === "status") {
         statusEl.textContent = payload.text || "Working...";
       } else if (event === "sync") {
-        applyAgentSync(payload);
+        if (activeProject && activeProject.id === targetProjectId) applyAgentSync(payload);
         appendToolChips(ai.wrap, [
           {
             kind: payload.kind,
@@ -788,15 +1151,24 @@ async function sendAgentPrompt(promptText) {
           },
         ]);
       } else if (event === "delta") {
-        ai.body.textContent += payload.text || "";
-        chatFeed.scrollTop = chatFeed.scrollHeight;
+        pendingDelta += payload.text || "";
+        if (!deltaRaf) deltaRaf = requestAnimationFrame(flushDelta);
       } else if (event === "done") {
+        if (deltaRaf) {
+          cancelAnimationFrame(deltaRaf);
+          flushDelta();
+        }
+        flushCoalescedSync();
         statusEl.remove();
         if (!ai.body.textContent.trim() && payload.text) ai.body.textContent = payload.text;
         if (Array.isArray(payload.toolSummary) && payload.toolSummary.length) {
           appendToolChips(ai.wrap, payload.toolSummary);
         }
       } else if (event === "error") {
+        if (deltaRaf) {
+          cancelAnimationFrame(deltaRaf);
+          flushDelta();
+        }
         statusEl.remove();
         ai.wrap.className = "chat-msg is-error";
         ai.body.textContent = payload.error || "Agent request failed.";
@@ -806,7 +1178,7 @@ async function sendAgentPrompt(promptText) {
     while (true) {
       const { value, done } = await reader.read();
       if (done) break;
-      buf += decoder.decode(value, { stream: true });
+      buf += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
       let sep;
       while ((sep = buf.indexOf("\n\n")) !== -1) {
         const block = buf.slice(0, sep);
@@ -814,8 +1186,16 @@ async function sendAgentPrompt(promptText) {
         if (block.trim()) handleBlock(block);
       }
     }
+    const tail = (buf + decoder.decode()).replace(/\r\n/g, "\n").trim();
+    if (tail) handleBlock(tail);
+    if (deltaRaf) {
+      cancelAnimationFrame(deltaRaf);
+      flushDelta();
+    }
+    flushCoalescedSync();
     if (statusEl.isConnected) statusEl.remove();
   } catch (err) {
+    if (deltaRaf) cancelAnimationFrame(deltaRaf);
     statusEl.remove();
     if (err && err.name === "AbortError") {
       ai.wrap.remove();
@@ -824,53 +1204,57 @@ async function sendAgentPrompt(promptText) {
       ai.body.textContent = (err && err.message) || "Could not reach Studio agent.";
     }
   } finally {
-    if (agentAbort === controller) agentAbort = null;
-    isSending = false;
-    chatSend.disabled = false;
-    chatFeed.scrollTop = chatFeed.scrollHeight;
+    if (agentAbort === controller) {
+      agentAbort = null;
+      isSending = false;
+      syncChatSendState();
+      dom.chatFeed.scrollTop = dom.chatFeed.scrollHeight;
+    }
   }
 }
 
 // ---------- Open & Load Project Workspace ----------
 async function openProject(project, { pushUrl = true } = {}) {
+  const seq = ++openSeq;
   if (agentAbort) agentAbort.abort();
+  isSending = false;
   setFullscreen(false);
   setPlayingUI(false);
-  unmountFrame();
+  unmountAllFrames();
   clearConsole();
 
   activeProject = project;
   scenes = [];
   assets = [];
+  sceneDrafts.clear();
+  assetDrafts.clear();
   selectedSceneId = null;
   selectedAssetId = null;
-  chatFeed.innerHTML = "";
-  chatInput.value = "";
-  autoResizeInput();
+  dom.chatFeed.innerHTML = "";
+  dom.chatInput.value = "";
 
-  editorProjectName.value = project.name;
+  dom.editorProjectName.value = project.name;
   syncNameWidth();
-  editorProjectDim.textContent = (project.dimension || "2d").toUpperCase();
+  dom.editorProjectDim.textContent = (project.dimension || "2d").toUpperCase();
   showStatus("");
   setDockTab("scenes");
-  renderSceneList();
-  renderAssetList();
-  selectScene(null);
+  selectScene(null, false);
   selectAsset(null);
   if (pushUrl && (project.slug || project.id)) {
     ctx.syncUrl(`/studio/${encodeURIComponent(project.slug || project.id)}`);
   }
   document.title = `${project.name} — temp`;
   ctx.showStudioView();
+  autoResizeInput();
 
   const backend = await ctx.getBackend().catch(() => null);
-  if (!backend) return;
+  if (!backend || seq !== openSeq || !activeProject || activeProject.id !== project.id) return;
 
   const targetId = project.id;
   const [scenesRes, assetsRes, msgsRes] = await Promise.all([
     backend
       .from("project_scenes")
-      .select("id, project_id, name, sort_order, is_entry, config, code, updated_at")
+      .select("id, project_id, name, sort_order, is_entry, code, updated_at")
       .eq("project_id", targetId)
       .order("sort_order", { ascending: true })
       .order("name", { ascending: true }),
@@ -887,7 +1271,7 @@ async function openProject(project, { pushUrl = true } = {}) {
       .limit(50),
   ]);
 
-  if (!activeProject || activeProject.id !== targetId) return;
+  if (seq !== openSeq || !activeProject || activeProject.id !== targetId) return;
 
   scenes = (Array.isArray(scenesRes.data) ? scenesRes.data : []).map((s) => ({
     ...s,
@@ -898,8 +1282,8 @@ async function openProject(project, { pushUrl = true } = {}) {
     content: decodeStored(a.kind, a.content),
   }));
 
-  // Bootstrap a blank Main entry scene if none exists yet.
-  if (scenes.length === 0) {
+  // Bootstrap a blank Main entry scene ONLY when query succeeded and no scenes exist.
+  if (!scenesRes.error && scenes.length === 0) {
     const { data: created } = await backend
       .from("project_scenes")
       .insert({
@@ -909,55 +1293,67 @@ async function openProject(project, { pushUrl = true } = {}) {
         sort_order: 0,
         code: "",
       })
-      .select("id, project_id, name, sort_order, is_entry, config, code, updated_at")
+      .select("id, project_id, name, sort_order, is_entry, code, updated_at")
       .single();
-    if (created && activeProject && activeProject.id === targetId) {
-      scenes = [{ ...created, code: "" }];
-    }
+    if (seq !== openSeq || !activeProject || activeProject.id !== targetId) return;
+    if (created) scenes = [{ ...created, code: "" }];
   }
 
   const entry = scenes.find((s) => s.is_entry) || scenes[0] || null;
   selectScene(entry ? entry.id : null, false);
   selectAsset(assets[0] ? assets[0].id : null);
-  renderStaticPreview();
+  pushEditPreview();
 
-  for (const m of msgsRes.data || []) {
-    appendChatMessage(m.role, decodeStored("message", m.content), m.tool_summary);
+  const msgs = Array.isArray(msgsRes.data) ? msgsRes.data : [];
+  if (msgs.length) {
+    const frag = document.createDocumentFragment();
+    for (const m of msgs) {
+      frag.appendChild(createChatMessageNode(m.role, decodeStored("message", m.content), m.tool_summary).wrap);
+    }
+    dom.chatFeed.appendChild(frag);
+    dom.chatFeed.scrollTop = dom.chatFeed.scrollHeight;
   }
 }
 
 async function saveProjectRename() {
-  if (!activeProject || !ctx) return;
-  const nextName = editorProjectName.value.trim();
-  if (!nextName || nextName === activeProject.name) {
-    editorProjectName.value = activeProject.name;
+  const target = activeProject;
+  if (!target || !ctx) return;
+  const nextName = dom.editorProjectName.value.trim();
+  if (!nextName || nextName === target.name) {
+    dom.editorProjectName.value = target.name;
     syncNameWidth();
     return;
   }
   const backend = await ctx.getBackend().catch(() => null);
   if (!backend) {
-    editorProjectName.value = activeProject.name;
-    syncNameWidth();
+    if (activeProject === target) {
+      dom.editorProjectName.value = target.name;
+      syncNameWidth();
+    }
     return;
   }
   const now = new Date().toISOString();
   const { error } = await backend
     .from("projects")
     .update({ name: nextName, updated_at: now })
-    .eq("id", activeProject.id);
+    .eq("id", target.id);
   if (error) {
-    editorProjectName.value = activeProject.name;
-    syncNameWidth();
-    showStatus("Could not save");
+    if (activeProject === target) {
+      dom.editorProjectName.value = target.name;
+      syncNameWidth();
+      showStatus("Could not save");
+    }
     return;
   }
-  activeProject.name = nextName;
-  activeProject.updated_at = now;
-  editorProjectName.value = nextName;
-  document.title = `${nextName} — temp`;
-  syncNameWidth();
-  projects = [activeProject, ...projects.filter((p) => p.id !== activeProject.id)];
-  showStatus("Saved");
+  target.name = nextName;
+  target.updated_at = now;
+  projects = [target, ...projects.filter((p) => p.id !== target.id)];
+  if (activeProject === target) {
+    dom.editorProjectName.value = nextName;
+    document.title = `${nextName} — temp`;
+    syncNameWidth();
+    showStatus("Saved");
+  }
 }
 
 export async function openProjectBySlug(slug) {
@@ -979,7 +1375,7 @@ export async function openProjectBySlug(slug) {
     if (!backend) return false;
     const { data, error } = await backend
       .from("projects")
-      .select("id, slug, name, dimension, status, created_at, updated_at")
+      .select("id, slug, name, dimension, created_at, updated_at")
       .eq("owner_id", user.id)
       .eq("slug", clean)
       .maybeSingle();
@@ -999,18 +1395,16 @@ export async function loadHub() {
   if (!user || !backend) {
     loadedForUser = null;
     projects = [];
-    activeProject = null;
     renderHub();
     return;
   }
   if (loadedForUser !== user.id) {
     loadedForUser = user.id;
     projects = [];
-    activeProject = null;
   }
   const { data, error } = await backend
     .from("projects")
-    .select("id, slug, name, dimension, status, created_at, updated_at")
+    .select("id, slug, name, dimension, created_at, updated_at")
     .eq("owner_id", user.id)
     .order("updated_at", { ascending: false })
     .limit(100);
@@ -1018,157 +1412,293 @@ export async function loadHub() {
   renderHub();
 }
 
-function wireDrag(handle, onMove) {
+// ---------- Smooth rAF Splitters & Code Editor Tab Indent ----------
+function wireDrag(handle, onStart, onFrame) {
   handle.addEventListener("pointerdown", (e) => {
     e.preventDefault();
     handle.classList.add("dragging");
-    gameFrame.style.pointerEvents = "none";
+    dom.previewPane.classList.add("is-dragging");
+    const snap = onStart ? onStart() : null;
+    let pendingEvent = null;
+    let rafId = 0;
+
+    const onMove = (ev) => {
+      pendingEvent = ev;
+      if (rafId) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        if (pendingEvent) onFrame(pendingEvent, snap);
+      });
+    };
     const stop = () => {
+      if (rafId) cancelAnimationFrame(rafId);
       handle.classList.remove("dragging");
-      gameFrame.style.pointerEvents = "";
+      dom.previewPane.classList.remove("is-dragging");
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", stop);
+      window.removeEventListener("pointercancel", stop);
     };
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", stop);
+    window.addEventListener("pointercancel", stop);
   });
 }
 
+function handleCodeEditorKeydown(el) {
+  el.addEventListener("keydown", (e) => {
+    if (e.key === "Tab") {
+      e.preventDefault();
+      const start = el.selectionStart;
+      const end = el.selectionEnd;
+      el.value = el.value.slice(0, start) + "  " + el.value.slice(end);
+      el.selectionStart = el.selectionEnd = start + 2;
+      el.dispatchEvent(new Event("input"));
+    }
+  });
+}
+
+// ---------- Init (Lazy DOM Mount + Listeners) ----------
 export function initStudio(bridge) {
   ctx = bridge;
   if (initialized) return;
   initialized = true;
 
-  btnSceneDel.innerHTML = TRASH_ICON;
-  btnAssetDel.innerHTML = TRASH_ICON;
+  bridge.mountEl.innerHTML = STUDIO_VIEWS_HTML;
+  const modalWrap = document.createElement("div");
+  modalWrap.innerHTML = STUDIO_MODALS_HTML;
+  while (modalWrap.firstElementChild) document.body.appendChild(modalWrap.firstElementChild);
 
-  btnNewProject.addEventListener("click", openProjectModal);
-  btnStudioProjects.addEventListener("click", () => ctx.navigate("/studio"));
+  dom = {
+    viewStudioHub: $("view-studio-hub"),
+    viewStudio: $("view-studio"),
+    studioProjectsEl: $("studio-projects"),
+    btnNewProject: $("btn-new-project"),
+    projectForm: $("project-form"),
+    projectNameInput: $("project-name-input"),
+    projectNameHint: $("project-name-hint"),
+    projectError: $("project-error"),
+    projectSubmit: $("project-submit"),
+    dimCards: document.querySelectorAll(".dim-card"),
 
-  dimCards.forEach((card) => card.addEventListener("click", () => setDimension(card.dataset.dim)));
-  dockTabs.forEach((tab) => tab.addEventListener("click", () => setDockTab(tab.dataset.dtab)));
+    deleteModalTitle: $("delete-modal-title"),
+    deleteModalMsg: $("delete-modal-msg"),
+    deleteError: $("delete-error"),
+    btnCancelDelete: $("btn-cancel-delete"),
+    btnConfirmDelete: $("btn-confirm-delete"),
 
-  btnDockAdd.addEventListener("click", openSceneModal);
-  btnConsoleClear.addEventListener("click", clearConsole);
-  btnConsoleFix.addEventListener("click", () => sendAgentPrompt("Fix the runtime error in the console."));
+    itemForm: $("item-form"),
+    itemNameInput: $("item-name-input"),
+    itemNameHint: $("item-name-hint"),
+    itemError: $("item-error"),
+    itemSubmit: $("item-submit"),
 
-  btnSceneSave.addEventListener("click", saveActiveScene);
-  btnSceneEntry.addEventListener("click", setSceneAsEntry);
-  btnSceneDel.addEventListener("click", () => {
+    btnStudioProjects: $("btn-studio-projects"),
+    editorNameSizer: $("editor-name-sizer"),
+    editorProjectName: $("editor-project-name"),
+    editorProjectDim: $("editor-project-dim"),
+    editorSaveStatus: $("editor-save-status"),
+
+    chatPane: $("chat-pane"),
+    chatFeed: $("chat-feed"),
+    chatForm: $("chat-form"),
+    chatInput: $("chat-input"),
+    chatSend: $("chat-send"),
+    modelBtn: $("model-btn"),
+    modelLabel: $("model-label"),
+    modelMenu: $("model-menu"),
+
+    workspacePane: $("workspace-pane"),
+    previewPane: $("preview-pane"),
+    playBar: $("workspace-pane").querySelector(".play-bar"),
+    bottomPane: $("bottom-pane"),
+    splitV: $("split-v"),
+    splitH: $("split-h"),
+    playBtn: $("play-btn"),
+    iconPlay: $("icon-play"),
+    iconStop: $("icon-stop"),
+    btnFullscreen: $("btn-fullscreen"),
+    iconFsOpen: $("icon-fs-open"),
+    iconFsClose: $("icon-fs-close"),
+
+    dockTabs: document.querySelectorAll(".dock-tab"),
+    dpanelScenes: $("dpanel-scenes"),
+    dpanelAssets: $("dpanel-assets"),
+    dpanelConsole: $("dpanel-console"),
+    btnDockAdd: $("btn-dock-add"),
+    btnConsoleFix: $("btn-console-fix"),
+    btnConsoleClear: $("btn-console-clear"),
+    consoleErrBadge: $("console-err-badge"),
+    consoleFeed: $("console-feed"),
+
+    sceneListEl: $("scene-list"),
+    sceneEditorHead: $("scene-editor-head"),
+    sceneEditorTitle: $("scene-editor-title"),
+    sceneDirtyDot: $("scene-dirty-dot"),
+    btnSceneEntry: $("btn-scene-entry"),
+    btnSceneSave: $("btn-scene-save"),
+    btnSceneDel: $("btn-scene-del"),
+    sceneCodeEl: $("scene-code"),
+
+    assetListEl: $("asset-list"),
+    assetEditorHead: $("asset-editor-head"),
+    assetEditorTitle: $("asset-editor-title"),
+    assetDirtyDot: $("asset-dirty-dot"),
+    assetEditorKind: $("asset-editor-kind"),
+    btnAssetPlay: $("btn-asset-play"),
+    btnAssetSave: $("btn-asset-save"),
+    btnAssetDel: $("btn-asset-del"),
+    assetPreviewWrap: $("asset-preview-wrap"),
+    assetPreviewImg: $("asset-preview-img"),
+    assetCodeEl: $("asset-code"),
+  };
+
+  ctx.registerModal("project-modal");
+  ctx.registerModal("item-modal");
+  ctx.registerModal("delete-modal", {
+    onClose: () => {
+      pendingDelete = null;
+    },
+  });
+  ctx.setEscapeHandler(() => {
+    if (!dom.modelMenu.classList.contains("hidden")) {
+      dom.modelMenu.classList.add("hidden");
+      dom.modelBtn.setAttribute("aria-expanded", "false");
+    } else if (isFullscreen) {
+      setFullscreen(false);
+    }
+  });
+
+  dom.btnNewProject.addEventListener("click", openProjectModal);
+  dom.btnStudioProjects.addEventListener("click", () => ctx.navigate("/studio"));
+
+  dom.dimCards.forEach((card) => card.addEventListener("click", () => setDimension(card.dataset.dim)));
+  dom.dockTabs.forEach((tab) => tab.addEventListener("click", () => setDockTab(tab.dataset.dtab)));
+
+  dom.btnDockAdd.addEventListener("click", openSceneModal);
+  dom.btnConsoleClear.addEventListener("click", clearConsole);
+  dom.btnConsoleFix.addEventListener("click", () => sendAgentPrompt("Fix the runtime error in the console."));
+
+  dom.btnSceneSave.addEventListener("click", saveActiveScene);
+  dom.btnSceneEntry.addEventListener("click", setSceneAsEntry);
+  dom.btnSceneDel.addEventListener("click", () => {
     const s = scenes.find((x) => x.id === selectedSceneId);
     if (s) openDeleteModal("scene", s);
   });
 
-  btnAssetSave.addEventListener("click", saveActiveAsset);
-  btnAssetPlay.addEventListener("click", () => playSynthPreview(assetCodeEl.value));
-  btnAssetDel.addEventListener("click", () => {
+  dom.btnAssetSave.addEventListener("click", saveActiveAsset);
+  dom.btnAssetPlay.addEventListener("click", () => playSynthPreview(dom.assetCodeEl.value));
+  dom.btnAssetDel.addEventListener("click", () => {
     const a = assets.find((x) => x.id === selectedAssetId);
     if (a) openDeleteModal("asset", a);
   });
 
-  // Live static preview as you edit code or assets
-  sceneCodeEl.addEventListener("input", () => scheduleLivePreview(true));
-  assetCodeEl.addEventListener("input", () => {
+  dom.sceneCodeEl.addEventListener("input", () => {
+    const s = scenes.find((x) => x.id === selectedSceneId);
+    if (!s) return;
+    const val = dom.sceneCodeEl.value;
+    if (val === (s.code || "")) sceneDrafts.delete(s.id);
+    else sceneDrafts.set(s.id, val);
+    updateSceneDirtyUI();
+    renderSceneList();
+    scheduleLivePreview();
+  });
+
+  dom.assetCodeEl.addEventListener("input", () => {
     const a = assets.find((x) => x.id === selectedAssetId);
-    if (a) updateSpritePreview(a.kind, assetCodeEl.value);
-    scheduleLivePreview(false);
+    if (!a) return;
+    const val = dom.assetCodeEl.value;
+    if (val === (a.content || "")) assetDrafts.delete(a.id);
+    else assetDrafts.set(a.id, val);
+    updateSpritePreview(a.kind, val);
+    updateAssetDirtyUI();
+    scheduleLivePreview();
   });
 
-  // Cmd/Ctrl+S in code editors
-  sceneCodeEl.addEventListener("keydown", (e) => {
-    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
-      e.preventDefault();
-      saveActiveScene();
-    }
-  });
-  assetCodeEl.addEventListener("keydown", (e) => {
-    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
-      e.preventDefault();
-      saveActiveAsset();
-    }
-  });
+  handleCodeEditorKeydown(dom.sceneCodeEl);
+  handleCodeEditorKeydown(dom.assetCodeEl);
 
-  // Modal close handlers
-  projectModal.addEventListener("click", (e) => {
-    if (e.target === projectModal) closeProjectModal();
-  });
-  deleteModal.addEventListener("click", (e) => {
-    if (e.target === deleteModal) closeDeleteModal();
-  });
-  itemModal.addEventListener("click", (e) => {
-    if (e.target === itemModal) closeSceneModal();
-  });
-
-  btnConfirmDelete.addEventListener("click", confirmPendingDelete);
-
+  // Global Cmd/Ctrl+S inside Studio
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") {
-      if (!projectModal.classList.contains("hidden")) closeProjectModal();
-      else if (!deleteModal.classList.contains("hidden")) closeDeleteModal();
-      else if (!itemModal.classList.contains("hidden")) closeSceneModal();
-      else if (isFullscreen) setFullscreen(false);
+    if (e.defaultPrevented || !activeProject || dom.viewStudio.classList.contains("hidden")) return;
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+      e.preventDefault();
+      if (dockTab === "assets") saveActiveAsset();
+      else saveActiveScene();
     }
   });
+
+  dom.btnConfirmDelete.addEventListener("click", confirmPendingDelete);
 
   document.addEventListener("click", (e) => {
-    if (!modelMenu.contains(e.target) && e.target !== modelBtn) {
-      modelMenu.classList.add("hidden");
-      modelBtn.setAttribute("aria-expanded", "false");
+    if (!dom.modelMenu.contains(e.target) && e.target !== dom.modelBtn) {
+      dom.modelMenu.classList.add("hidden");
+      dom.modelBtn.setAttribute("aria-expanded", "false");
     }
   });
 
   window.addEventListener("message", (e) => {
-    if (e.source !== gameFrame.contentWindow || !e.data || !e.data.__studio) return;
-    if (e.data.type === "console") pushConsole(e.data.level || "log", e.data.text || "");
-  });
+    if (!e.data || !e.data.__studio) return;
+    const fromEdit = editFrame && e.source === editFrame.contentWindow;
+    const fromPlay = playFrame && e.source === playFrame.contentWindow;
+    if (!fromEdit && !fromPlay) return;
 
-  projectNameInput.addEventListener("input", () => setProjectNameError(""));
-  projectForm.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const name = projectNameInput.value.trim();
-    if (!name) {
-      setProjectNameError("Enter a project name.");
-      projectNameInput.focus();
+    if (e.data.type === "ready" && fromEdit) {
+      editFrameReady = true;
+      if (pendingEditPayload && editFrame.contentWindow) {
+        editFrame.contentWindow.postMessage(pendingEditPayload, "*");
+        pendingEditPayload = null;
+      }
       return;
     }
-    setProjectNameError("");
-    projectError.textContent = "";
-    projectError.classList.add("hidden");
-    projectSubmit.disabled = true;
+    if (e.data.type === "console") {
+      pushConsole(e.data.level || "log", e.data.text || "");
+    }
+  });
+
+  dom.projectNameInput.addEventListener("input", () => setFieldError(dom.projectNameInput, dom.projectNameHint, ""));
+  dom.projectForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const name = dom.projectNameInput.value.trim();
+    if (!name) {
+      setFieldError(dom.projectNameInput, dom.projectNameHint, "Enter a project name.");
+      dom.projectNameInput.focus();
+      return;
+    }
+    setFieldError(dom.projectNameInput, dom.projectNameHint, "");
+    setError(dom.projectError, "");
+    dom.projectSubmit.disabled = true;
     try {
       const backend = await ctx.getBackend();
       if (!backend) throw new Error("Backend not connected.");
       const { data, error } = await backend
         .from("projects")
-        .insert({ name, dimension: selectedDim, slug: makeProjectSlug() })
-        .select("id, slug, name, dimension, status, created_at, updated_at")
+        .insert({ name, dimension: selectedDim })
+        .select("id, slug, name, dimension, created_at, updated_at")
         .single();
       if (error || !data) throw new Error((error && error.message) || "Could not create project.");
       projects = [data, ...projects];
-      closeProjectModal();
+      ctx.closeModal("project-modal");
       openProject(data, { pushUrl: true });
     } catch (err) {
-      projectError.textContent = (err && err.message) || "Could not create project.";
-      projectError.classList.remove("hidden");
+      setError(dom.projectError, (err && err.message) || "Could not create project.");
     } finally {
-      projectSubmit.disabled = false;
+      dom.projectSubmit.disabled = false;
     }
   });
 
-  itemNameInput.addEventListener("input", () => setItemNameError(""));
-  itemForm.addEventListener("submit", async (e) => {
+  dom.itemNameInput.addEventListener("input", () => setFieldError(dom.itemNameInput, dom.itemNameHint, ""));
+  dom.itemForm.addEventListener("submit", async (e) => {
     e.preventDefault();
     if (!activeProject) return;
-    const name = itemNameInput.value.trim();
+    const name = dom.itemNameInput.value.trim();
     if (!name) {
-      setItemNameError("Enter a scene name.");
-      itemNameInput.focus();
+      setFieldError(dom.itemNameInput, dom.itemNameHint, "Enter a scene name.");
+      dom.itemNameInput.focus();
       return;
     }
-    setItemNameError("");
-    itemError.textContent = "";
-    itemError.classList.add("hidden");
-    itemSubmit.disabled = true;
+    setFieldError(dom.itemNameInput, dom.itemNameHint, "");
+    setError(dom.itemError, "");
+    dom.itemSubmit.disabled = true;
     try {
       const backend = await ctx.getBackend();
       if (!backend) throw new Error("Backend not connected.");
@@ -1181,90 +1711,100 @@ export function initStudio(bridge) {
           sort_order: scenes.length,
           code: "",
         })
-        .select("id, project_id, name, sort_order, is_entry, config, code, updated_at")
+        .select("id, project_id, name, sort_order, is_entry, code, updated_at")
         .single();
       if (error || !data) throw new Error((error && error.message) || "Could not create scene.");
       const decoded = { ...data, code: "" };
       scenes.push(decoded);
-      closeSceneModal();
+      ctx.closeModal("item-modal");
       selectScene(decoded.id, true);
     } catch (err) {
-      itemError.textContent = (err && err.message) || "Could not create scene.";
-      itemError.classList.remove("hidden");
+      setError(dom.itemError, (err && err.message) || "Could not create scene.");
     } finally {
-      itemSubmit.disabled = false;
+      dom.itemSubmit.disabled = false;
     }
   });
 
-  editorProjectName.addEventListener("input", syncNameWidth);
-  editorProjectName.addEventListener("keydown", (e) => {
+  dom.editorProjectName.addEventListener("input", syncNameWidth);
+  dom.editorProjectName.addEventListener("keydown", (e) => {
+    if (e.isComposing) return;
     if (e.key === "Enter") {
       e.preventDefault();
-      editorProjectName.blur();
+      dom.editorProjectName.blur();
     } else if (e.key === "Escape" && activeProject) {
-      editorProjectName.value = activeProject.name;
+      dom.editorProjectName.value = activeProject.name;
       syncNameWidth();
-      editorProjectName.blur();
+      dom.editorProjectName.blur();
     }
   });
-  editorProjectName.addEventListener("blur", saveProjectRename);
+  dom.editorProjectName.addEventListener("blur", saveProjectRename);
 
-  wireDrag(splitV, (e) => {
-    const pct = Math.max(18, Math.min(60, (e.clientX / window.innerWidth) * 100));
-    chatPane.style.width = `${pct}%`;
-  });
+  wireDrag(
+    dom.splitV,
+    () => ({ winW: window.innerWidth }),
+    (e, snap) => {
+      const maxChatPx = Math.max(220, Math.min(snap.winW * 0.6, snap.winW - 280));
+      const clampedPx = Math.max(220, Math.min(maxChatPx, e.clientX));
+      dom.chatPane.style.width = `${(clampedPx / snap.winW) * 100}%`;
+    }
+  );
 
-  wireDrag(splitH, (e) => {
-    const rect = workspacePane.getBoundingClientRect();
-    const barH = playBar ? playBar.offsetHeight : 0;
-    const maxH = Math.max(80, Math.min(rect.height * 0.65, rect.height - barH - 120));
-    const h = Math.max(80, Math.min(maxH, rect.bottom - e.clientY - barH));
-    bottomPane.style.height = `${h}px`;
-  });
+  wireDrag(
+    dom.splitH,
+    () => ({
+      rect: dom.workspacePane.getBoundingClientRect(),
+      barH: dom.playBar ? dom.playBar.offsetHeight : 0,
+    }),
+    (e, snap) => {
+      const maxH = Math.max(80, Math.min(snap.rect.height * 0.65, snap.rect.height - snap.barH - 120));
+      const h = Math.max(80, Math.min(maxH, snap.rect.bottom - e.clientY - snap.barH));
+      dom.bottomPane.style.height = `${h}px`;
+    }
+  );
 
-  chatInput.addEventListener("input", autoResizeInput);
+  dom.chatInput.addEventListener("input", autoResizeInput);
 
-  chatForm.addEventListener("submit", (e) => {
+  dom.chatForm.addEventListener("submit", (e) => {
     e.preventDefault();
-    const text = chatInput.value.trim();
+    const text = dom.chatInput.value.trim();
     if (!text || isSending) return;
-    chatInput.value = "";
+    dom.chatInput.value = "";
     autoResizeInput();
     sendAgentPrompt(text);
   });
 
-  chatInput.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey) {
+  dom.chatInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
-      chatForm.requestSubmit();
+      dom.chatForm.requestSubmit();
     }
   });
 
-  modelBtn.addEventListener("click", (e) => {
+  dom.modelBtn.addEventListener("click", (e) => {
     e.stopPropagation();
-    const isHidden = modelMenu.classList.toggle("hidden");
-    modelBtn.setAttribute("aria-expanded", String(!isHidden));
+    const isHidden = dom.modelMenu.classList.toggle("hidden");
+    dom.modelBtn.setAttribute("aria-expanded", String(!isHidden));
   });
 
-  modelMenu.querySelectorAll(".model-option").forEach((opt) => {
+  dom.modelMenu.querySelectorAll(".model-option").forEach((opt) => {
     opt.addEventListener("click", () => {
-      modelMenu.querySelectorAll(".model-option").forEach((o) => {
+      dom.modelMenu.querySelectorAll(".model-option").forEach((o) => {
         o.classList.remove("active");
         o.setAttribute("aria-selected", "false");
       });
       opt.classList.add("active");
       opt.setAttribute("aria-selected", "true");
       selectedModel = opt.dataset.model || "us.amazon.ergo-1.0";
-      modelLabel.textContent = opt.textContent;
-      modelMenu.classList.add("hidden");
-      modelBtn.setAttribute("aria-expanded", "false");
+      dom.modelLabel.textContent = opt.textContent;
+      dom.modelMenu.classList.add("hidden");
+      dom.modelBtn.setAttribute("aria-expanded", "false");
     });
   });
 
-  playBtn.addEventListener("click", () => {
+  dom.playBtn.addEventListener("click", () => {
     if (isPlaying) stopGame();
     else startGame();
   });
 
-  btnFullscreen.addEventListener("click", () => setFullscreen(!isFullscreen));
+  dom.btnFullscreen.addEventListener("click", () => setFullscreen(!isFullscreen));
 }

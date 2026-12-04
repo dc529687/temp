@@ -1,9 +1,11 @@
 /* server/agent.mjs
- * Streaming Amazon Ergo AI Agent for Studio game projects.
- * Uses Bedrock ConverseStream + explicit prompt caching + parallel surgical tools
- * with server-side JS/JSON/SVG validation before saving to Postgres.
+ * Streaming Amazon Ergo / Nova AI Agent for Studio game projects.
+ * Uses Bedrock ConverseStream + compatible prompt caching + validated tools
+ * with abort propagation, owner-scoped writes, and SVG sanitization.
  */
 import { ConverseStreamCommand } from "@aws-sdk/client-bedrock-runtime";
+import { decodeStored, encodeStored, MAX_CONTENT_LEN, sanitizeSvg } from "../shared/codec.mjs";
+import { createRateLimiter } from "./rate-limit.mjs";
 
 const ALLOWED_MODELS = new Set([
   "us.amazon.ergo-1.0",
@@ -15,40 +17,10 @@ const ALLOWED_MODELS = new Set([
 ]);
 
 const VALID_ASSET_KINDS = new Set(["sprite", "sound", "data", "script", "material"]);
+const READ_ONLY_TOOLS = new Set(["read_scene", "read_asset"]);
 const MAX_ROUNDS = 6;
 const SOFT_TIME_BUDGET_MS = 45_000;
-const MAX_CONTENT_LEN = 200_000;
-const WAF_TRIGGER_RE = /<|on[a-z]+\s*=|javascript:/i;
-
-function encodeStored(kind, content) {
-  const raw = String(content || "");
-  if (kind === "sprite") {
-    const t = raw.trim();
-    if (t.startsWith("<svg")) return "data:image/svg+xml;base64," + Buffer.from(t, "utf8").toString("base64");
-    return raw;
-  }
-  if (WAF_TRIGGER_RE.test(raw)) return "b64:" + Buffer.from(raw, "utf8").toString("base64");
-  return raw;
-}
-
-function decodeStored(kind, content) {
-  const raw = String(content || "");
-  if (kind === "sprite" && raw.startsWith("data:image/svg+xml;base64,")) {
-    try {
-      return Buffer.from(raw.slice("data:image/svg+xml;base64,".length), "base64").toString("utf8");
-    } catch {
-      return raw;
-    }
-  }
-  if (raw.startsWith("b64:")) {
-    try {
-      return Buffer.from(raw.slice(4), "base64").toString("utf8");
-    } catch {
-      return raw;
-    }
-  }
-  return raw;
-}
+const HARD_DEADLINE_MS = 52_000;
 
 const ENGINE_SYSTEM_PROMPT = `You are the Studio Game Engineer powered by Amazon Ergo inside a fast browser game platform.
 Build clean, fun, immediately playable, all-ages (8+) games using the project's Scenes and Assets via your tools.
@@ -76,7 +48,7 @@ ENGINE CONTRACT (global parameter \`g\` passed to every scene):
 - 3D API: \`g.THREE\`, \`g.scene\` (pre-lit with Hemisphere+Directional light), \`g.camera\` (Main Game Camera, default at (0, 1.8, 5) looking at (0, 1, 0) — visualized as a gizmo in Edit mode and rendered directly in Play mode), \`g.renderer\`, \`g.material(name)\` (MeshStandardMaterial from material asset). Do NOT add editor grid helpers unless the game itself wants a stylized grid floor.
 
 ASSET FORMATS:
-- \`sprite\`: crisp inline \`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">...</svg>\` (never external URLs).
+- \`sprite\`: crisp inline \`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">...</svg>\` (never external URLs or scripts).
 - \`sound\`: WebAudio JSON e.g. \`{"wave":"square","freq":480,"endFreq":880,"dur":0.12,"vol":0.22}\`, \`{"noise":true,"dur":0.18,"vol":0.25}\`, or \`{"wave":"triangle","notes":[523,659,784],"dur":0.24,"vol":0.22}\`.
 - \`data\`: JSON config, levels, waves, or tuning tables.
 - \`material\`: 3D JSON \`{"color":"#4f8cff","roughness":0.4,"metalness":0.2,"emissive":"#000000","sprite":"optional_sprite_name"}\`.
@@ -89,6 +61,8 @@ BEST PRACTICES FOR SPEED & QUALITY:
 4. Only call \`read_scene\` / \`read_asset\` for files you actually need to inspect before editing.
 5. After tools succeed, reply in 1-3 short sentences summarizing what changed and how to play.`;
 
+// Keep cachePoint ONLY on `system` (cumulatively caches tools + system >1,024 tokens
+// and works across Ergo 1.0, Nova Pro, and Nova Lite without ValidationException).
 const TOOLS = [
   {
     toolSpec: {
@@ -177,32 +151,14 @@ const TOOLS = [
       },
     },
   },
-  { cachePoint: { type: "default" } },
 ];
 
-const userRateHits = new Map();
-function isAgentRateLimited(userId) {
-  const now = Date.now();
-  const hourAgo = now - 3_600_000;
-  const minAgo = now - 60_000;
-  const list = (userRateHits.get(userId) || []).filter((t) => t > hourAgo);
-  if (list.filter((t) => t > minAgo).length >= 20 || list.length >= 150) {
-    userRateHits.set(userId, list);
-    return true;
-  }
-  list.push(now);
-  userRateHits.set(userId, list);
-  if (userRateHits.size > 5000) {
-    for (const [k, v] of userRateHits) {
-      if (!v.length || v[v.length - 1] <= hourAgo) userRateHits.delete(k);
-    }
-  }
-  return false;
-}
+const isAgentRateLimited = createRateLimiter({ perMin: 20, perHour: 150, maxEntries: 5000 });
+const activeProjectStreams = new Map();
 
 function validateJsSyntax(code, label) {
   try {
-    // Parse-only check (never invoked on server).
+    // Parse-only check (never executed on server).
     new Function("g", String(code || ""));
     return null;
   } catch (err) {
@@ -210,29 +166,41 @@ function validateJsSyntax(code, label) {
   }
 }
 
-function validateAsset(kind, content) {
+function validateAndCleanAsset(kind, content) {
   const raw = String(content || "");
-  if (raw.length > MAX_CONTENT_LEN) return `Asset exceeds ${MAX_CONTENT_LEN} character limit.`;
-  if (!VALID_ASSET_KINDS.has(kind)) return `Invalid asset kind: ${kind}`;
+  if (raw.length > MAX_CONTENT_LEN) {
+    return { error: `Asset exceeds ${MAX_CONTENT_LEN} character limit.` };
+  }
+  if (!VALID_ASSET_KINDS.has(kind)) return { error: `Invalid asset kind: ${kind}` };
   if (kind === "sound" || kind === "data" || kind === "material") {
     try {
       JSON.parse(raw);
+      return { content: raw };
     } catch (err) {
-      return `Invalid JSON in ${kind} asset: ${err.message}`;
-    }
-  } else if (kind === "script") {
-    return validateJsSyntax(raw, "Script");
-  } else if (kind === "sprite") {
-    const t = raw.trim();
-    if (!t.startsWith("<svg") && !t.startsWith("data:image/")) {
-      return "Sprite asset must be inline <svg ...> markup or a data:image/ URI.";
+      return { error: `Invalid JSON in ${kind} asset: ${err.message}` };
     }
   }
-  return null;
+  if (kind === "script") {
+    const err = validateJsSyntax(raw, "Script");
+    return err ? { error: err } : { content: raw };
+  }
+  if (kind === "sprite") {
+    const t = raw.trim();
+    if (/^<svg[\s>]/i.test(t)) {
+      const clean = sanitizeSvg(t);
+      if (!clean) return { error: "Sprite SVG markup is invalid or contains disallowed tags." };
+      return { content: clean };
+    }
+    if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(t)) {
+      return { content: t };
+    }
+    return { error: "Sprite asset must be clean inline <svg ...>...</svg> markup or a raster data:image/ URI." };
+  }
+  return { content: raw };
 }
 
 function sseWrite(res, event, data) {
-  if (res.writableEnded) return;
+  if (res.writableEnded || res.destroyed) return;
   res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
 }
 
@@ -240,16 +208,19 @@ function cleanName(raw) {
   return String(raw || "").trim().slice(0, 60);
 }
 
-async function runTool(name, input, { adminDb, projectId, userId, res, summary }) {
-  const args = input && typeof input === "object" ? input : {};
+async function runTool(tc, { adminDb, projectId, userId, res, summary, signal }) {
+  if (signal?.aborted) return { ok: false, error: "Request cancelled." };
+  if (tc.parseError) return { ok: false, error: `Invalid tool JSON input: ${tc.parseError}` };
+  const args = tc.input && typeof tc.input === "object" && !Array.isArray(tc.input) ? tc.input : {};
   const targetName = cleanName(args.name);
   if (!targetName) return { ok: false, error: "Missing valid 'name' (1-60 chars)." };
 
-  if (name === "read_scene") {
+  if (tc.name === "read_scene") {
     const { data, error } = await adminDb
       .from("project_scenes")
-      .select("name, is_entry, config, code")
+      .select("name, is_entry, code")
       .eq("project_id", projectId)
+      .eq("owner_id", userId)
       .eq("name", targetName)
       .maybeSingle();
     if (error) return { ok: false, error: error.message };
@@ -258,15 +229,20 @@ async function runTool(name, input, { adminDb, projectId, userId, res, summary }
       : { ok: false, error: `Scene '${targetName}' not found.` };
   }
 
-  if (name === "upsert_scene") {
+  if (tc.name === "upsert_scene") {
     const code = String(args.code ?? "");
-    if (code.length > MAX_CONTENT_LEN) return { ok: false, error: "Scene code too large." };
+    if (code.length > MAX_CONTENT_LEN) return { ok: false, error: `Scene code exceeds ${MAX_CONTENT_LEN} character limit.` };
     const syntaxErr = validateJsSyntax(code, `Scene '${targetName}'`);
     if (syntaxErr) return { ok: false, error: syntaxErr };
 
     const isEntry = Boolean(args.is_entry);
     if (isEntry) {
-      await adminDb.from("project_scenes").update({ is_entry: false }).eq("project_id", projectId);
+      await adminDb
+        .from("project_scenes")
+        .update({ is_entry: false })
+        .eq("project_id", projectId)
+        .eq("owner_id", userId)
+        .eq("is_entry", true);
     }
 
     const row = {
@@ -274,7 +250,7 @@ async function runTool(name, input, { adminDb, projectId, userId, res, summary }
       owner_id: userId,
       name: targetName,
       code: encodeStored("scene", code),
-      config: args.config && typeof args.config === "object" ? args.config : {},
+      config: args.config && typeof args.config === "object" && !Array.isArray(args.config) ? args.config : {},
       updated_at: new Date().toISOString(),
     };
     if (typeof args.is_entry === "boolean") row.is_entry = args.is_entry;
@@ -282,7 +258,7 @@ async function runTool(name, input, { adminDb, projectId, userId, res, summary }
     const { data, error } = await adminDb
       .from("project_scenes")
       .upsert(row, { onConflict: "project_id,name" })
-      .select("id, project_id, name, sort_order, is_entry, config, code, updated_at")
+      .select("id, project_id, name, sort_order, is_entry, code, updated_at")
       .single();
     if (error || !data) return { ok: false, error: (error && error.message) || "Could not save scene." };
 
@@ -292,11 +268,12 @@ async function runTool(name, input, { adminDb, projectId, userId, res, summary }
     return { ok: true, name: decoded.name, is_entry: decoded.is_entry, lines: code.split("\n").length };
   }
 
-  if (name === "delete_scene") {
+  if (tc.name === "delete_scene") {
     const { error } = await adminDb
       .from("project_scenes")
       .delete()
       .eq("project_id", projectId)
+      .eq("owner_id", userId)
       .eq("name", targetName);
     if (error) return { ok: false, error: error.message };
     summary.push({ kind: "scene", op: "delete", name: targetName });
@@ -304,11 +281,12 @@ async function runTool(name, input, { adminDb, projectId, userId, res, summary }
     return { ok: true, deleted: targetName };
   }
 
-  if (name === "read_asset") {
+  if (tc.name === "read_asset") {
     const { data, error } = await adminDb
       .from("project_assets")
       .select("name, kind, content")
       .eq("project_id", projectId)
+      .eq("owner_id", userId)
       .eq("name", targetName)
       .maybeSingle();
     if (error) return { ok: false, error: error.message };
@@ -317,11 +295,13 @@ async function runTool(name, input, { adminDb, projectId, userId, res, summary }
       : { ok: false, error: `Asset '${targetName}' not found.` };
   }
 
-  if (name === "upsert_asset") {
+  if (tc.name === "upsert_asset") {
     const kind = String(args.kind || "").toLowerCase();
-    const content = String(args.content ?? "");
-    const invalid = validateAsset(kind, content);
-    if (invalid) return { ok: false, error: invalid };
+    const checked = validateAndCleanAsset(kind, args.content ?? "");
+    if (checked.error) return { ok: false, error: checked.error };
+    const cleanContent = checked.content;
+    const encoded = encodeStored(kind, cleanContent);
+    if (cleanContent && !encoded) return { ok: false, error: "Asset content could not be encoded safely." };
 
     const { data, error } = await adminDb
       .from("project_assets")
@@ -331,7 +311,7 @@ async function runTool(name, input, { adminDb, projectId, userId, res, summary }
           owner_id: userId,
           name: targetName,
           kind,
-          content: encodeStored(kind, content),
+          content: encoded,
           updated_at: new Date().toISOString(),
         },
         { onConflict: "project_id,name" }
@@ -340,17 +320,18 @@ async function runTool(name, input, { adminDb, projectId, userId, res, summary }
       .single();
     if (error || !data) return { ok: false, error: (error && error.message) || "Could not save asset." };
 
-    const decoded = { ...data, content };
+    const decoded = { ...data, content: cleanContent };
     summary.push({ kind: "asset", op: "upsert", name: decoded.name, assetKind: decoded.kind });
     sseWrite(res, "sync", { kind: "asset", op: "upsert", record: decoded });
     return { ok: true, name: decoded.name, kind: decoded.kind };
   }
 
-  if (name === "delete_asset") {
+  if (tc.name === "delete_asset") {
     const { error } = await adminDb
       .from("project_assets")
       .delete()
       .eq("project_id", projectId)
+      .eq("owner_id", userId)
       .eq("name", targetName);
     if (error) return { ok: false, error: error.message };
     summary.push({ kind: "asset", op: "delete", name: targetName });
@@ -358,18 +339,20 @@ async function runTool(name, input, { adminDb, projectId, userId, res, summary }
     return { ok: true, deleted: targetName };
   }
 
-  return { ok: false, error: `Unknown tool: ${name}` };
+  return { ok: false, error: `Unknown tool: ${tc.name}` };
 }
 
-async function streamConverseTurn(bedrock, params, res) {
-  const out = await bedrock.send(new ConverseStreamCommand(params));
+async function streamConverseTurn(bedrock, params, res, signal) {
+  const out = await bedrock.send(new ConverseStreamCommand(params), { abortSignal: signal });
   const contentBlocks = [];
+  const toolParseErrors = new Map();
   const partialByIndex = new Map();
   let stopReason = "end_turn";
   let usage = null;
   let textOut = "";
 
   for await (const ev of out.stream || []) {
+    if (signal?.aborted) break;
     if (ev.contentBlockStart) {
       const idx = ev.contentBlockStart.contentBlockIndex;
       const start = ev.contentBlockStart.start || {};
@@ -400,11 +383,12 @@ async function streamConverseTurn(bedrock, params, res) {
         if (entry && entry.type === "toolUse") entry.inputStr += delta.toolUse.input;
       } else if (delta.reasoningContent) {
         if (!entry || entry.type !== "reasoning") {
-          entry = { type: "reasoning", text: "", signature: "" };
+          entry = { type: "reasoning", text: "", signature: "", redactedContent: null };
           partialByIndex.set(idx, entry);
         }
         if (delta.reasoningContent.text) entry.text += delta.reasoningContent.text;
         if (delta.reasoningContent.signature) entry.signature += delta.reasoningContent.signature;
+        if (delta.reasoningContent.redactedContent) entry.redactedContent = delta.reasoningContent.redactedContent;
       }
     } else if (ev.contentBlockStop) {
       const idx = ev.contentBlockStop.contentBlockIndex;
@@ -412,18 +396,26 @@ async function streamConverseTurn(bedrock, params, res) {
       if (!entry) continue;
       if (entry.type === "toolUse") {
         let parsed = {};
-        try {
-          parsed = entry.inputStr ? JSON.parse(entry.inputStr) : {};
-        } catch {
-          parsed = {};
+        if (entry.inputStr) {
+          try {
+            const val = JSON.parse(entry.inputStr);
+            if (val && typeof val === "object" && !Array.isArray(val)) parsed = val;
+            else toolParseErrors.set(entry.toolUseId, "Tool input must be a JSON object.");
+          } catch (err) {
+            toolParseErrors.set(entry.toolUseId, err.message || "Malformed JSON.");
+          }
         }
         contentBlocks.push({
           toolUse: { toolUseId: entry.toolUseId, name: entry.name, input: parsed },
         });
-      } else if (entry.type === "reasoning" && entry.text) {
-        const rc = { reasoningText: { text: entry.text } };
-        if (entry.signature) rc.reasoningText.signature = entry.signature;
-        contentBlocks.push({ reasoningContent: rc });
+      } else if (entry.type === "reasoning") {
+        if (entry.redactedContent) {
+          contentBlocks.push({ reasoningContent: { redactedContent: entry.redactedContent } });
+        } else if (entry.text) {
+          const rc = { reasoningText: { text: entry.text } };
+          if (entry.signature) rc.reasoningText.signature = entry.signature;
+          contentBlocks.push({ reasoningContent: rc });
+        }
       } else if (entry.type === "text" && entry.text) {
         contentBlocks.push({ text: entry.text });
       }
@@ -434,12 +426,13 @@ async function streamConverseTurn(bedrock, params, res) {
     }
   }
 
-  return { contentBlocks, stopReason, usage, textOut };
+  return { contentBlocks, toolParseErrors, stopReason, usage, textOut };
 }
 
 function friendlyBedrockError(err) {
   const name = err?.name || "";
   const msg = String(err?.message || "");
+  if (name === "AbortError") return "Request cancelled.";
   if (name === "ValidationException" && /operation not allowed/i.test(msg)) {
     return "Amazon Bedrock inference is still pending activation on this AWS project. Once AWS enables Bedrock access, Ergo will start building right away.";
   }
@@ -452,7 +445,11 @@ function friendlyBedrockError(err) {
   return msg || "Agent request failed.";
 }
 
-export async function handleStudioAgent(req, res, { bedrock, adminDb, verifyBearerUser, readJson, sendJson }) {
+export async function handleStudioAgent(
+  req,
+  res,
+  { bedrock, adminDb, verifyBearerUser, readJson, sendJson, securityHeaders = {} }
+) {
   if (!adminDb) return sendJson(res, 503, { error: "Backend not configured." });
 
   const userId = await verifyBearerUser(req);
@@ -463,23 +460,35 @@ export async function handleStudioAgent(req, res, { bedrock, adminDb, verifyBear
 
   let body;
   try {
-    body = await readJson(req, 65536);
+    body = await readJson(req, 32768);
   } catch (err) {
-    return sendJson(res, 400, { error: err.message });
+    return sendJson(res, err.status || 400, { error: err.message });
   }
 
   const projectId = String(body.projectId || "").trim();
-  const prompt = (
-    typeof body.promptB64 === "string" && body.promptB64
-      ? Buffer.from(body.promptB64, "base64").toString("utf8")
-      : String(body.prompt || "")
-  ).trim();
+  let prompt = "";
+  try {
+    prompt = (
+      typeof body.promptB64 === "string" && body.promptB64
+        ? Buffer.from(body.promptB64, "base64").toString("utf8")
+        : String(body.prompt || "")
+    ).trim();
+  } catch {
+    return sendJson(res, 400, { error: "Invalid prompt encoding." });
+  }
+
   const requestedModel = String(body.modelId || "us.amazon.ergo-1.0").trim();
   const modelId = ALLOWED_MODELS.has(requestedModel) ? requestedModel : "us.amazon.ergo-1.0";
   const consoleErrors = Array.isArray(body.consoleErrorsB64)
-    ? body.consoleErrorsB64.slice(-8).map((b) => Buffer.from(String(b), "base64").toString("utf8").slice(0, 300))
+    ? body.consoleErrorsB64.slice(-6).map((b) => {
+        try {
+          return Buffer.from(String(b), "base64").toString("utf8").slice(0, 300);
+        } catch {
+          return "";
+        }
+      }).filter(Boolean)
     : Array.isArray(body.consoleErrors)
-      ? body.consoleErrors.slice(-8).map((s) => String(s).slice(0, 300))
+      ? body.consoleErrors.slice(-6).map((s) => String(s).slice(0, 300)).filter(Boolean)
       : [];
 
   if (!projectId || !prompt) {
@@ -493,34 +502,55 @@ export async function handleStudioAgent(req, res, { bedrock, adminDb, verifyBear
     .from("projects")
     .select("id, owner_id, name, dimension")
     .eq("id", projectId)
+    .eq("owner_id", userId)
     .maybeSingle();
   if (projErr || !project) return sendJson(res, 404, { error: "Project not found." });
-  if (project.owner_id !== userId) return sendJson(res, 403, { error: "Not authorized." });
+
+  // Cancel any prior in-flight stream on this project to prevent concurrent workspace mutations.
+  const priorCtrl = activeProjectStreams.get(projectId);
+  if (priorCtrl) priorCtrl.abort();
+  const abortCtrl = new AbortController();
+  activeProjectStreams.set(projectId, abortCtrl);
+
+  const deadlineTimer = setTimeout(() => abortCtrl.abort(), HARD_DEADLINE_MS);
+  res.on("close", () => {
+    if (!res.writableEnded) abortCtrl.abort();
+  });
 
   const [scenesRes, assetsRes, historyRes] = await Promise.all([
     adminDb
       .from("project_scenes")
       .select("name, is_entry, code")
       .eq("project_id", projectId)
+      .eq("owner_id", userId)
       .order("sort_order", { ascending: true }),
     adminDb
       .from("project_assets")
       .select("name, kind")
       .eq("project_id", projectId)
+      .eq("owner_id", userId)
       .order("name", { ascending: true }),
     adminDb
       .from("project_messages")
       .select("role, content")
       .eq("project_id", projectId)
+      .eq("owner_id", userId)
       .order("created_at", { ascending: false })
       .limit(12),
   ]);
+
+  if (abortCtrl.signal.aborted) {
+    clearTimeout(deadlineTimer);
+    if (activeProjectStreams.get(projectId) === abortCtrl) activeProjectStreams.delete(projectId);
+    if (!res.writableEnded) res.end();
+    return;
+  }
 
   const scenes = (scenesRes.data || []).map((s) => ({ ...s, code: decodeStored("scene", s.code) }));
   const assets = assetsRes.data || [];
   const prior = (historyRes.data || []).reverse();
 
-  // Persist the user prompt right away.
+  // Persist user prompt before opening stream.
   await adminDb.from("project_messages").insert({
     project_id: projectId,
     owner_id: userId,
@@ -529,6 +559,7 @@ export async function handleStudioAgent(req, res, { bedrock, adminDb, verifyBear
   });
 
   res.writeHead(200, {
+    ...securityHeaders,
     "Content-Type": "text/event-stream; charset=utf-8",
     "Cache-Control": "no-cache, no-transform",
     Connection: "keep-alive",
@@ -568,6 +599,7 @@ export async function handleStudioAgent(req, res, { bedrock, adminDb, verifyBear
     sseWrite(res, "status", { text: "Thinking..." });
 
     for (let round = 0; round < MAX_ROUNDS; round++) {
+      if (abortCtrl.signal.aborted) break;
       if (Date.now() - startedAt > SOFT_TIME_BUDGET_MS) {
         sseWrite(res, "status", { text: "Wrapping up..." });
         break;
@@ -585,7 +617,8 @@ export async function handleStudioAgent(req, res, { bedrock, adminDb, verifyBear
             temperature: 0.4,
           },
         },
-        res
+        res,
+        abortCtrl.signal
       );
 
       if (turn.usage) {
@@ -596,57 +629,95 @@ export async function handleStudioAgent(req, res, { bedrock, adminDb, verifyBear
       }
       if (turn.textOut) finalAssistantText += turn.textOut;
 
-      const toolCalls = turn.contentBlocks.filter((b) => b.toolUse).map((b) => b.toolUse);
+      if (turn.stopReason === "max_tokens") {
+        const note = "\n\n(Output limit reached — ask to continue if anything is incomplete.)";
+        finalAssistantText += note;
+        sseWrite(res, "delta", { text: note });
+        break;
+      }
+      if (turn.stopReason === "content_filtered" || turn.stopReason === "guardrail_intervened") {
+        if (!finalAssistantText.trim()) {
+          finalAssistantText = "I can only build all-ages (8+) games and content.";
+          sseWrite(res, "delta", { text: finalAssistantText });
+        }
+        break;
+      }
+
+      const toolCalls = turn.contentBlocks
+        .filter((b) => b.toolUse)
+        .map((b) => ({
+          ...b.toolUse,
+          parseError: turn.toolParseErrors.get(b.toolUse.toolUseId) || "",
+        }));
       if (turn.stopReason !== "tool_use" || !toolCalls.length) break;
 
       messages.push({ role: "assistant", content: turn.contentBlocks });
 
-      const results = await Promise.all(
-        toolCalls.map(async (tc) => {
-          const out = await runTool(tc.name, tc.input, {
-            adminDb,
-            projectId,
-            userId,
-            res,
-            summary: toolSummary,
-          });
-          return {
-            toolResult: {
-              toolUseId: tc.toolUseId,
-              status: out.ok ? "success" : "error",
-              content: [{ json: out }],
-            },
-          };
+      // Run read-only tools in parallel, mutating tools sequentially to avoid is_entry / upsert races.
+      const toolCtx = { adminDb, projectId, userId, res, summary: toolSummary, signal: abortCtrl.signal };
+      const resultsById = new Map();
+      const reads = toolCalls.filter((tc) => READ_ONLY_TOOLS.has(tc.name));
+      const writes = toolCalls.filter((tc) => !READ_ONLY_TOOLS.has(tc.name));
+
+      await Promise.all(
+        reads.map(async (tc) => {
+          const out = await runTool(tc, toolCtx);
+          resultsById.set(tc.toolUseId, out);
         })
       );
+      for (const tc of writes) {
+        if (abortCtrl.signal.aborted) break;
+        const out = await runTool(tc, toolCtx);
+        resultsById.set(tc.toolUseId, out);
+      }
+
+      if (abortCtrl.signal.aborted) break;
+
+      const results = toolCalls.map((tc) => {
+        const out = resultsById.get(tc.toolUseId) || { ok: false, error: "Skipped." };
+        return {
+          toolResult: {
+            toolUseId: tc.toolUseId,
+            status: out.ok ? "success" : "error",
+            content: [{ json: out }],
+          },
+        };
+      });
 
       messages.push({ role: "user", content: results });
       sseWrite(res, "status", { text: "Reviewing..." });
     }
 
-    const replyText =
-      finalAssistantText.trim() ||
-      (toolSummary.length ? "Updated your project. Press Play to test." : "Done.");
+    if (!abortCtrl.signal.aborted) {
+      const replyText =
+        finalAssistantText.trim() ||
+        (toolSummary.length ? "Updated your project. Press Play to test." : "Done.");
 
-    await Promise.all([
-      adminDb.from("project_messages").insert({
-        project_id: projectId,
-        owner_id: userId,
-        role: "assistant",
-        content: encodeStored("message", replyText),
-        tool_summary: toolSummary,
-      }),
-      adminDb
-        .from("projects")
-        .update({ updated_at: new Date().toISOString() })
-        .eq("id", projectId),
-    ]);
+      await Promise.all([
+        adminDb.from("project_messages").insert({
+          project_id: projectId,
+          owner_id: userId,
+          role: "assistant",
+          content: encodeStored("message", replyText),
+          tool_summary: toolSummary,
+        }),
+        adminDb
+          .from("projects")
+          .update({ updated_at: new Date().toISOString() })
+          .eq("id", projectId)
+          .eq("owner_id", userId),
+      ]);
 
-    sseWrite(res, "done", { text: replyText, toolSummary, usage: totalUsage, modelId });
+      sseWrite(res, "done", { text: replyText, toolSummary, usage: totalUsage, modelId });
+    }
   } catch (err) {
-    console.error("studio agent error:", err?.name || err?.message || err);
-    sseWrite(res, "error", { error: friendlyBedrockError(err) });
+    if (err?.name !== "AbortError" && !abortCtrl.signal.aborted) {
+      console.error("studio agent error:", err?.name || err?.message || err);
+      sseWrite(res, "error", { error: friendlyBedrockError(err) });
+    }
   } finally {
-    if (!res.writableEnded) res.end();
+    clearTimeout(deadlineTimer);
+    if (activeProjectStreams.get(projectId) === abortCtrl) activeProjectStreams.delete(projectId);
+    if (!res.writableEnded && !res.destroyed) res.end();
   }
 }
