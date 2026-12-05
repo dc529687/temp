@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { gzipSync } from "node:zlib";
-import { build } from "esbuild";
+import { brotliCompressSync, constants as zlibConst, gzipSync } from "node:zlib";
+import { build, transform } from "esbuild";
 import { LEGAL_APP_NAME, LEGAL_DOCS, LEGAL_EFFECTIVE_DATE, LEGAL_SITE_URL, LEGAL_VERSION } from "../shared/legal.mjs";
 
 const backendUrl = process.env.AMPLIFY_BACKEND_URL || "";
@@ -13,6 +13,7 @@ await rm("dist", { recursive: true, force: true });
 await mkdir("dist", { recursive: true });
 
 const gzLen = (buf) => gzipSync(buf, { level: 9 }).length;
+const brLen = (buf) => brotliCompressSync(buf, { params: { [zlibConst.BROTLI_PARAM_QUALITY]: 11 } }).length;
 const kb = (n) => `${(n / 1024).toFixed(1)} KB`;
 const base = { bundle: true, minify: true, legalComments: "none", target: "es2022" };
 
@@ -26,8 +27,9 @@ async function hashRename(file) {
 }
 
 // 1. Standalone cached iframe runtime, Studio-only Unity viewport plugin, and CSS bundles
-const [stylesRes] = await Promise.all([
+const [stylesRes, lazyCssRes] = await Promise.all([
   build({ entryPoints: ["public/styles.css"], minify: true, write: false }),
+  build({ entryPoints: ["public/lazy.css"], minify: true, write: false }),
   build({ ...base, entryPoints: ["src/runtime.js"], format: "iife", globalName: "__R", outfile: "dist/runtime.js" }),
   build({ ...base, entryPoints: ["src/viewport.js"], format: "iife", globalName: "__VP", outfile: "dist/viewport.js" }),
   build({ entryPoints: ["public/player.css"], minify: true, outfile: "dist/player.css" }),
@@ -37,62 +39,199 @@ const [stylesRes] = await Promise.all([
 const [runtimeAsset, viewportAsset, playerCss, profileCss, studioCss] = await Promise.all(
   ["runtime.js", "viewport.js", "player.css", "profile.css", "studio.css"].map(hashRename)
 );
+const coreCss = stylesRes.outputFiles[0].text.trim();
+const lazyCss = lazyCssRes.outputFiles[0].text.trim();
 
-// 2. Code-split ESM app bundle (deduplicates shared UI & engine chunks across lazy routes)
-const appRes = await build({
+const sharedDefines = {
+  __BACKEND_URL__: JSON.stringify(backendUrl),
+  __BACKEND_KEY__: JSON.stringify(backendKey),
+  __LEGAL_VERSION__: JSON.stringify(LEGAL_VERSION),
+  __LAZY_CSS__: JSON.stringify(lazyCss),
+  __PROFILE_CSS_PATH__: JSON.stringify(`/${profileCss.file}`),
+  __PLAYER_CSS_PATH__: JSON.stringify(`/${playerCss.file}`),
+  __STUDIO_CSS_PATH__: JSON.stringify(`/${studioCss.file}`),
+  __RUNTIME_URL__: JSON.stringify(`/${runtimeAsset.file}`),
+  __VIEWPORT_URL__: JSON.stringify(`/${viewportAsset.file}`),
+};
+
+// Discover src/ui.js exports so lazy chunks share the inlined initial UI primitives with zero duplication
+const uiSrc = await readFile("src/ui.js", "utf8");
+const uiExports = [...uiSrc.matchAll(/export\s+(?:const|let|var|function)\s+([A-Za-z0-9_$]+)/g)].map((m) => m[1]);
+if (!uiExports.length) throw new Error("Failed to discover exports from src/ui.js");
+
+// 2. Pass 1: Code-split lazy route ESM bundles (auth, profile, player, builder, backend)
+const LAZY_ENTRIES = ["src/auth.js", "src/profile.js", "src/player.js", "src/builder.js", "src/backend.js"];
+const virtualUiPlugin = {
+  name: "virtual-ui",
+  setup(b) {
+    b.onResolve({ filter: /(?:^|\/)ui\.js$/ }, (args) => {
+      if (args.importer.replace(/\\/g, "/").includes("/src/")) {
+        return { path: "virtual:ui", namespace: "virtual-ui" };
+      }
+    });
+    b.onLoad({ filter: /.*/, namespace: "virtual-ui" }, () => ({
+      contents: `const U=globalThis.__UI;export const {${uiExports.join(",")}}=U;`,
+      loader: "js",
+    }));
+  },
+};
+
+const lazyRes = await build({
   ...base,
-  entryPoints: ["src/platform.js"],
+  entryPoints: LAZY_ENTRIES,
   format: "esm",
   splitting: true,
   outdir: "dist",
   entryNames: "[name].[hash]",
-  chunkNames: "[name].[hash]",
+  chunkNames: "chunk.[hash]",
   metafile: true,
-  define: {
-    __BACKEND_URL__: JSON.stringify(backendUrl),
-    __BACKEND_KEY__: JSON.stringify(backendKey),
-    __LEGAL_VERSION__: JSON.stringify(LEGAL_VERSION),
-    __PROFILE_CSS_PATH__: JSON.stringify(`/${profileCss.file}`),
-    __PLAYER_CSS_PATH__: JSON.stringify(`/${playerCss.file}`),
-    __STUDIO_CSS_PATH__: JSON.stringify(`/${studioCss.file}`),
-    __RUNTIME_URL__: JSON.stringify(`/${runtimeAsset.file}`),
-    __VIEWPORT_URL__: JSON.stringify(`/${viewportAsset.file}`),
-  },
+  define: sharedDefines,
+  plugins: [virtualUiPlugin],
 });
 
 const jsAssets = [];
-let platformOut = "";
-for (const [outPath, info] of Object.entries(appRes.metafile.outputs)) {
+const entryMap = {};
+const staticImportsOf = new Map();
+for (const [outPath, info] of Object.entries(lazyRes.metafile.outputs)) {
   const file = outPath.replace(/^dist\//, "");
   const buf = await readFile(outPath);
-  const entry = { file, raw: buf.length, gz: gzLen(buf), entryPoint: info.entryPoint || "", imports: info.imports || [] };
-  jsAssets.push(entry);
-  if (info.entryPoint === "src/platform.js") platformOut = outPath;
+  jsAssets.push({ file, raw: buf.length, gz: gzLen(buf) });
+  if (info.entryPoint) entryMap[info.entryPoint] = file;
+  staticImportsOf.set(
+    file,
+    (info.imports || []).filter((i) => i.kind === "import-statement").map((i) => i.path.replace(/^dist\//, ""))
+  );
 }
-const platformAsset = jsAssets.find((a) => `dist/${a.file}` === platformOut);
-const initialStaticFiles = [
-  platformAsset.file,
-  ...platformAsset.imports
-    .filter((i) => i.kind === "import-statement")
-    .map((i) => i.path.replace(/^dist\//, "")),
-];
-const initialStaticSet = new Set(initialStaticFiles);
 
-// 3. Emit zero-render-blocking index.html (inlined critical CSS + parallel modulepreloads + preconnect)
-const coreCss = stylesRes.outputFiles[0].text.trim();
+function collectPreloads(entryFiles) {
+  const seen = new Set();
+  const stack = [...entryFiles];
+  while (stack.length) {
+    const f = stack.pop();
+    if (!f || seen.has(f)) continue;
+    seen.add(f);
+    for (const dep of staticImportsOf.get(f) || []) stack.push(dep);
+  }
+  return Array.from(seen, (f) => `/${f}`);
+}
+
+// 3. Pass 2: Initial shell bundle (platform.js + ui.js) inlined directly into dist/index.html (zero JS RTT!)
+const LAZY_BY_SPEC = {
+  "./auth.js": `/${entryMap["src/auth.js"]}`,
+  "./profile.js": `/${entryMap["src/profile.js"]}`,
+  "./player.js": `/${entryMap["src/player.js"]}`,
+  "./builder.js": `/${entryMap["src/builder.js"]}`,
+  "./backend.js": `/${entryMap["src/backend.js"]}`,
+};
+
+const inlineBootPlugin = {
+  name: "inline-boot",
+  setup(b) {
+    b.onResolve({ filter: /^\.\/(auth|profile|player|builder|backend)\.js$/ }, (args) => {
+      const target = LAZY_BY_SPEC[args.path];
+      if (target && args.importer.replace(/\\/g, "/").endsWith("/src/platform.js")) {
+        return { path: target, external: true };
+      }
+    });
+    b.onLoad({ filter: /\/src\/ui\.js$/ }, () => ({
+      contents: `${uiSrc}\nglobalThis.__UI={${uiExports.join(",")}};\n`,
+      loader: "js",
+    }));
+  },
+};
+
+const bootRes = await build({
+  ...base,
+  entryPoints: ["src/platform.js"],
+  format: "esm",
+  splitting: false,
+  write: false,
+  define: sharedDefines,
+  plugins: [inlineBootPlugin],
+});
+const bootJs = bootRes.outputFiles[0].text.trim().replace(/<\/script/gi, "<\\/script");
+
+// 4. Route-aware <head> parallel preloader (collapses deep-link waterfalls from 4-5 RTTs to 2 RTTs)
+const bootManifest = {
+  rt: `/${runtimeAsset.file}`,
+  vp: `/${viewportAsset.file}`,
+  play: { c: `/${playerCss.file}`, j: collectPreloads([entryMap["src/player.js"]]) },
+  prof: { c: `/${profileCss.file}`, j: collectPreloads([entryMap["src/profile.js"]]) },
+  st: { c: `/${studioCss.file}`, j: collectPreloads([entryMap["src/builder.js"], entryMap["src/backend.js"]]) },
+};
+
+const headPreloadRaw = `
+try {
+  if (localStorage.getItem("has_session") === "1") document.documentElement.classList.add("has-session");
+  const p = location.pathname.replace(/\\/+$/, "") || "/";
+  const q = (new URLSearchParams(location.search).get("q") || "").trim();
+  const h = document.head;
+  const M = ${JSON.stringify(bootManifest)};
+  const add = (rel, href, as) => {
+    const l = document.createElement("link");
+    l.rel = rel;
+    l.href = href;
+    if (as) l.as = as;
+    h.appendChild(l);
+  };
+  const warm = (u) => {
+    const c = (window.__sc = window.__sc || new Map());
+    if (!c.has(u)) {
+      c.set(
+        u,
+        fetch(u)
+          .then((r) => { if (!r.ok) throw 0; return r.text(); })
+          .then((t) => t.replace(/<\\/script/gi, "<\\\\/script"))
+          .catch((e) => { c.delete(u); throw e; })
+      );
+    }
+  };
+  const boot = (cfg) => {
+    if (cfg.c) add("preload", cfg.c, "style");
+    for (let i = 0; i < cfg.j.length; i++) add("modulepreload", cfg.j[i]);
+  };
+  const preJson = (k, url) => {
+    window.__pre = { k, p: fetch(url).then((r) => (r.ok ? r.json() : null)).catch(() => null) };
+  };
+  if (p === "/" && !sessionStorage.getItem("temp_pending_path")) {
+    preJson("cat:" + q, "/api/catalog" + (q ? "?q=" + encodeURIComponent(q) : ""));
+  } else if (/^\\/play\\/[^/]+$/.test(p)) {
+    const s = p.slice(6);
+    preJson("play:" + decodeURIComponent(s).toLowerCase(), "/api/play/" + s);
+    boot(M.play);
+    warm(M.rt);
+  } else if (/^\\/profile\\/[^/]+$/.test(p)) {
+    const u = p.slice(9);
+    preJson("prof:" + decodeURIComponent(u).toLowerCase(), "/api/profile/" + u);
+    boot(M.prof);
+  } else if ((p === "/studio" || /^\\/studio\\/[^/]+$/.test(p)) && !matchMedia("(max-width:767px)").matches) {
+    boot(M.st);
+    if (p.length > 7) { warm(M.rt); warm(M.vp); }
+  }
+} catch (_) {}
+`;
+const headPreloadJs = (await transform(headPreloadRaw, { minify: true, target: "es2022" })).code.trim().replace(/<\/script/gi, "<\\/script");
+
+// 5. Emit single-RTT dist/index.html (inlined critical CSS + inlined initial JS boot + route preloader)
 const preconnectTag = backendOrigin ? `<link rel="preconnect" href="${backendOrigin}" crossorigin/>` : "";
-const preloadTags = initialStaticFiles.map((f) => `<link rel="modulepreload" href="/${f}"/>`).join("");
 const html = await readFile("public/index.html", "utf8");
+const hasBootPre = /<script id="boot-pre">[\s\S]*?<\/script>/.test(html);
+const hasStylesLink = html.includes('<link rel="stylesheet" href="/styles.css" />');
+const hasPlatformTag = html.includes('<script type="module" src="/platform.js"></script>');
+if (!hasBootPre || !hasStylesLink || !hasPlatformTag) {
+  throw new Error("public/index.html is missing expected build injection markers.");
+}
+
 const outHtml = html
   .replace(/<!--[\s\S]*?-->/g, "")
   .replace(/>\s*\r?\n\s*</g, "><")
-  .replace('<link rel="stylesheet" href="/styles.css" />', `<style>${coreCss}</style>`)
-  .replace("</head>", `${preconnectTag}${preloadTags}</head>`)
-  .replace('src="/platform.js"', `src="/${platformAsset.file}"`)
+  .replace(/<script id="boot-pre">[\s\S]*?<\/script>/, `<script>${headPreloadJs}</script>`)
+  .replace('<link rel="stylesheet" href="/styles.css" />', `<style>${coreCss}</style>${preconnectTag}`)
+  .replace('<script type="module" src="/platform.js"></script>', `<script type="module">${bootJs}</script>`)
   .trim();
 await writeFile("dist/index.html", outHtml, "utf8");
 
-// 4. Emit standalone zero-JS crawlable /terms and /privacy pages (OAuth verification + direct links)
+// 6. Emit standalone zero-JS crawlable /terms and /privacy pages (OAuth verification + direct links)
 const escHtml = (s) =>
   String(s || "")
     .replace(/&/g, "&amp;")
@@ -148,15 +287,14 @@ const privacyBuf = Buffer.from(privacyHtml, "utf8");
 
 const htmlBuf = Buffer.from(outHtml, "utf8");
 const htmlGz = gzLen(htmlBuf);
-const initialJsGz = jsAssets.filter((a) => initialStaticSet.has(a.file)).reduce((s, a) => s + a.gz, 0);
-const firstLoadGz = htmlGz + initialJsGz;
+const htmlBr = brLen(htmlBuf);
 
 const row = (name, a, tag = "") => `  ${name.padEnd(22)} ${kb(a.raw).padStart(7)} (${kb(a.gz).padStart(6)} gz)${tag ? ` [${tag}]` : ""}`;
 console.log(
   [
     "Built dist/:",
-    `  ${"index.html (+css)".padEnd(22)} ${kb(htmlBuf.length).padStart(7)} (${kb(htmlGz).padStart(6)} gz) [inlined critical CSS]`,
-    ...jsAssets.sort((a, b) => a.file.localeCompare(b.file)).map((a) => row(a.file, a, initialStaticSet.has(a.file) ? "initial" : "lazy")),
+    `  ${"index.html (+css+js)".padEnd(22)} ${kb(htmlBuf.length).padStart(7)} (${kb(htmlGz).padStart(6)} gz / ${kb(htmlBr).padStart(6)} br) [single-RTT initial boot]`,
+    ...jsAssets.sort((a, b) => a.file.localeCompare(b.file)).map((a) => row(a.file, a, "lazy")),
     row(profileCss.file, profileCss, "lazy /profile"),
     row(playerCss.file, playerCss, "lazy /play"),
     row(runtimeAsset.file, runtimeAsset, "lazy runtime"),
@@ -164,7 +302,7 @@ console.log(
     row(viewportAsset.file, viewportAsset, "lazy /studio viewport"),
     `  ${"terms.html".padEnd(22)} ${kb(termsBuf.length).padStart(7)} (${kb(gzLen(termsBuf)).padStart(6)} gz) [static /terms]`,
     `  ${"privacy.html".padEnd(22)} ${kb(privacyBuf.length).padStart(7)} (${kb(gzLen(privacyBuf)).padStart(6)} gz) [static /privacy]`,
-    `  Initial homepage total (HTML+CSS+JS): ${kb(firstLoadGz)} gz (budget: 15.0 KB)`,
+    `  Initial homepage total (1 HTTP request, HTML+CSS+JS): ${kb(htmlGz)} gz / ${kb(htmlBr)} br (budget: 14.0 KB IW10)`,
   ].join("\n")
 );
-if (firstLoadGz > 15_360) console.warn(`Warning: initial homepage total (${kb(firstLoadGz)}) exceeds 15 KB target.`);
+if (htmlGz > 14_336) console.warn(`Warning: initial index.html (${kb(htmlGz)} gz) exceeds 14 KB IW10 target.`);

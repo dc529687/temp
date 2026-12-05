@@ -1,6 +1,7 @@
 /* server/index.mjs — Hardened Node.js /api server on AWS Amplify Gen 3 with edge Cache-Control */
 import http from "node:http";
 import { createHash } from "node:crypto";
+import { brotliCompressSync, constants as zlibConst, gzipSync } from "node:zlib";
 import { fromNodeProviderChain } from "@aws-sdk/credential-providers";
 import { createClient } from "@aws-amplifygen3/backend-client-js";
 import { decodeStored } from "../shared/codec.mjs";
@@ -37,11 +38,144 @@ const MOD_PROMPT =
   "BLOCK profanity/swears, slurs, hate/Nazi terms, explicit sexual terms, illegal drugs, violence/self-harm, or predators.";
 const SEC_HEADERS = { "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer" };
 const BOT_UA_RE = /(bot|crawl|spider|slurp|facebookexternalhit|twitterbot|discordbot|slackbot|whatsapp|curl\/|wget\/)/i;
+const THUMB_DATA_RE = /^data:image\/(webp|jpeg|jpg|png);base64,([A-Za-z0-9+/=\s]+)$/i;
+const PUB_CC = "public, max-age=15, s-maxage=60, stale-while-revalidate=300";
 
 const adminDb = BACKEND_URL ? createClient(BACKEND_URL, { awsCredentialsProvider: fromNodeProviderChain() }) : null;
 const isRateLimited = createRateLimiter({ perMin: 25, perHour: 120 });
 const isRestLimited = createRateLimiter({ perMin: 120, perHour: 1500 });
 const isPlayLimited = createRateLimiter({ perMin: 60, perHour: 600 });
+
+// Bounded in-memory SWR cache + request coalescing for public read endpoints
+function createSwrCache({ max = 128, freshMs = 15_000, staleMs = 120_000 } = {}) {
+  const entries = new Map();
+  const inflight = new Map();
+  const set = (key, value) => {
+    const now = Date.now();
+    entries.delete(key);
+    entries.set(key, { value, freshUntil: now + freshMs, staleUntil: now + staleMs });
+    while (entries.size > max) entries.delete(entries.keys().next().value);
+  };
+  const refresh = (key, loader) => {
+    if (inflight.has(key)) return inflight.get(key);
+    const p = Promise.resolve()
+      .then(loader)
+      .then((val) => {
+        if (val !== null && val !== undefined) set(key, val);
+        return val;
+      })
+      .finally(() => inflight.delete(key));
+    inflight.set(key, p);
+    return p;
+  };
+  return {
+    get(key, loader) {
+      const hit = entries.get(key);
+      const now = Date.now();
+      if (hit && now < hit.freshUntil) {
+        entries.delete(key);
+        entries.set(key, hit);
+        return Promise.resolve(hit.value);
+      }
+      if (hit && now < hit.staleUntil) {
+        refresh(key, loader).catch(() => {});
+        return Promise.resolve(hit.value);
+      }
+      return refresh(key, loader);
+    },
+    del(key) { entries.delete(key); },
+    delPrefix(prefix) { for (const k of entries.keys()) if (k.startsWith(prefix)) entries.delete(k); },
+    clear() { entries.clear(); },
+  };
+}
+
+const pubCache = createSwrCache({ max: 128, freshMs: 15_000, staleMs: 120_000 });
+
+// Bounded in-memory binary thumbnail LRU (max 96 images / 6 MB)
+const thumbCache = new Map();
+let thumbCacheBytes = 0;
+const MAX_THUMB_ITEMS = 96;
+const MAX_THUMB_BYTES = 6 * 1024 * 1024;
+
+function putThumbCache(slug, entry) {
+  const prev = thumbCache.get(slug);
+  if (prev) { thumbCacheBytes -= prev.buf.length; thumbCache.delete(slug); }
+  thumbCache.set(slug, entry);
+  thumbCacheBytes += entry.buf.length;
+  while (thumbCache.size > MAX_THUMB_ITEMS || thumbCacheBytes > MAX_THUMB_BYTES) {
+    const oldestKey = thumbCache.keys().next().value;
+    if (!oldestKey) break;
+    thumbCacheBytes -= thumbCache.get(oldestKey).buf.length;
+    thumbCache.delete(oldestKey);
+  }
+}
+
+function parseThumbData(dataUri) {
+  if (typeof dataUri !== "string" || !dataUri) return null;
+  const m = dataUri.match(THUMB_DATA_RE);
+  if (!m) return null;
+  const ext = m[1].toLowerCase();
+  const mime = ext === "jpg" ? "image/jpeg" : `image/${ext}`;
+  const buf = Buffer.from(m[2].replace(/\s+/g, ""), "base64");
+  if (!buf.length) return null;
+  const hash = createHash("sha256").update(buf).digest("hex").slice(0, 8);
+  return { mime, buf, hash, ts: Date.now() };
+}
+
+function externalizeThumb(slug, rawThumb) {
+  if (!slug || typeof rawThumb !== "string" || rawThumb.length < 2048) return rawThumb || "";
+  const parsed = parseThumbData(rawThumb);
+  if (!parsed) return rawThumb;
+  putThumbCache(slug, parsed);
+  return `/api/thumb/${encodeURIComponent(slug)}?v=${parsed.hash}`;
+}
+
+function rewriteGamesThumbs(games) {
+  if (!Array.isArray(games)) return [];
+  return games.map((g) => (g && typeof g === "object" ? { ...g, thumbnail: externalizeThumb(g.slug, g.thumbnail) } : g));
+}
+
+function invalidatePublicCache(slug = "") {
+  pubCache.delPrefix("cat:");
+  pubCache.delPrefix("prof:");
+  if (slug) {
+    const clean = String(slug).trim().toLowerCase();
+    pubCache.del(`play:${clean}`);
+    const prev = thumbCache.get(clean);
+    if (prev) { thumbCacheBytes -= prev.buf.length; thumbCache.delete(clean); }
+  } else {
+    pubCache.delPrefix("play:");
+  }
+}
+
+function makePayload(data) {
+  const raw = Buffer.from(JSON.stringify(data), "utf8");
+  const etag = `W/"${createHash("sha256").update(raw).digest("base64url").slice(0, 16)}"`;
+  let br = null, gz = null;
+  if (raw.length >= 1024) {
+    br = brotliCompressSync(raw, { params: { [zlibConst.BROTLI_PARAM_QUALITY]: 4 } });
+    gz = gzipSync(raw, { level: 6 });
+  }
+  return { raw, br, gz, etag };
+}
+
+function sendCachedPayload(req, res, payload, cacheControl = PUB_CC) {
+  if (res.writableEnded || res.destroyed) return;
+  const baseHeaders = { ...SEC_HEADERS, "Cache-Control": cacheControl, ETag: payload.etag, Vary: "Accept-Encoding" };
+  if (req.headers["if-none-match"] === payload.etag) {
+    res.writeHead(304, baseHeaders);
+    return res.end();
+  }
+  const ae = String(req.headers["accept-encoding"] || "");
+  let body = payload.raw;
+  let enc = "";
+  if (payload.br && /\bbr\b/i.test(ae)) { body = payload.br; enc = "br"; }
+  else if (payload.gz && /\bgzip\b/i.test(ae)) { body = payload.gz; enc = "gzip"; }
+  const headers = { ...baseHeaders, "Content-Type": "application/json; charset=utf-8", "Content-Length": body.length };
+  if (enc) headers["Content-Encoding"] = enc;
+  res.writeHead(200, headers);
+  res.end(body);
+}
 
 const stripPort = (addr) => {
   const s = String(addr || "").trim();
@@ -170,12 +304,28 @@ async function handleRestV1(req, res, pathname) {
   if (req.method === "POST" && pathname === "/api/v1/projects") return reply(await ws.createProject(adminDb, uid, await readJson(req, 4096), origin), 201);
   let m;
   if ((m = pathname.match(/^\/api\/v1\/projects\/([^/]+)$/)) && req.method === "GET") return reply(await ws.getProject(adminDb, uid, decodeURIComponent(m[1]), { includeCode: true, origin }), 200, 404);
-  if ((m = pathname.match(/^\/api\/v1\/projects\/([^/]+)\/bundle$/)) && req.method === "PUT") return reply(await ws.batchUpsert(adminDb, uid, decodeURIComponent(m[1]), await readJson(req, 262_144), origin));
-  if ((m = pathname.match(/^\/api\/v1\/projects\/([^/]+)\/publish$/)) && req.method === "PUT") return reply(await ws.publishProject(adminDb, uid, decodeURIComponent(m[1]), await readJson(req, 180_000), origin));
+  if ((m = pathname.match(/^\/api\/v1\/projects\/([^/]+)\/bundle$/)) && req.method === "PUT") {
+    const out = await ws.batchUpsert(adminDb, uid, decodeURIComponent(m[1]), await readJson(req, 262_144), origin);
+    if (out.ok) invalidatePublicCache(out.project?.slug);
+    return reply(out);
+  }
+  if ((m = pathname.match(/^\/api\/v1\/projects\/([^/]+)\/publish$/)) && req.method === "PUT") {
+    const out = await ws.publishProject(adminDb, uid, decodeURIComponent(m[1]), await readJson(req, 180_000), origin);
+    if (out.ok) invalidatePublicCache(out.project?.slug);
+    return reply(out);
+  }
   if ((m = pathname.match(/^\/api\/v1\/projects\/([^/]+)\/(scenes|assets)\/([^/]+)$/))) {
     const proj = decodeURIComponent(m[1]), isScene = m[2] === "scenes", name = decodeURIComponent(m[3]);
-    if (req.method === "PUT") return reply(await (isScene ? ws.upsertScene : ws.upsertAsset)(adminDb, uid, proj, { ...(await readJson(req, 131_072)), name }));
-    if (req.method === "DELETE") return reply(await (isScene ? ws.deleteScene : ws.deleteAsset)(adminDb, uid, proj, name));
+    if (req.method === "PUT") {
+      const out = await (isScene ? ws.upsertScene : ws.upsertAsset)(adminDb, uid, proj, { ...(await readJson(req, 131_072)), name });
+      if (out.ok) invalidatePublicCache(proj);
+      return reply(out);
+    }
+    if (req.method === "DELETE") {
+      const out = await (isScene ? ws.deleteScene : ws.deleteAsset)(adminDb, uid, proj, name);
+      if (out.ok) invalidatePublicCache(proj);
+      return reply(out);
+    }
   }
   return sendJson(res, 404, { error: "Not found." });
 }
@@ -202,18 +352,86 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === "GET" && pathname === "/api/catalog") {
       if (!adminDb) return sendJson(res, 200, { games: [] });
-      const dim = String(url.searchParams.get("dim") || "").trim().toLowerCase();
-      const { data, error } = await adminDb.rpc("get_published_games", {
-        p_query: String(url.searchParams.get("q") || "").trim().slice(0, 80),
-        p_dimension: dim === "2d" || dim === "3d" ? dim : "",
-        p_handle: String(url.searchParams.get("handle") || "").trim().toLowerCase(),
-        p_limit: Math.min(48, Math.max(1, Number(url.searchParams.get("limit")) || 24)),
-        p_offset: Math.max(0, Number(url.searchParams.get("offset")) || 0),
+      const q = String(url.searchParams.get("q") || "").trim().slice(0, 80);
+      const rawDim = String(url.searchParams.get("dim") || "").trim().toLowerCase();
+      const dim = rawDim === "2d" || rawDim === "3d" ? rawDim : "";
+      const handle = String(url.searchParams.get("handle") || "").trim().toLowerCase();
+      const limit = Math.min(48, Math.max(1, Number(url.searchParams.get("limit")) || 24));
+      const offset = Math.max(0, Number(url.searchParams.get("offset")) || 0);
+      const payload = await pubCache.get(`cat:${q}|${dim}|${handle}|${limit}|${offset}`, async () => {
+        const { data, error } = await adminDb.rpc("get_published_games", {
+          p_query: q,
+          p_dimension: dim,
+          p_handle: handle,
+          p_limit: limit,
+          p_offset: offset,
+        });
+        if (error) return null;
+        return makePayload({ games: rewriteGamesThumbs(data) });
       });
-      return sendJson(res, 200, { games: !error && Array.isArray(data) ? data : [] }, { "Cache-Control": "public, max-age=15, s-maxage=60, stale-while-revalidate=300" });
+      return payload ? sendCachedPayload(req, res, payload, PUB_CC) : sendJson(res, 200, { games: [] });
     }
 
     let m;
+    if (req.method === "GET" && (m = pathname.match(/^\/api\/thumb\/([^/]+)$/))) {
+      const slug = decodeURIComponent(m[1]).trim().toLowerCase();
+      if (!slug || !adminDb) return sendJson(res, 404, { error: "Not found." });
+      const reqV = String(url.searchParams.get("v") || "").trim();
+      let entry = thumbCache.get(slug);
+      const hitFresh = entry && (reqV ? entry.hash === reqV : Date.now() - entry.ts < 300_000);
+      if (!hitFresh) {
+        const { data, error } = await adminDb.from("projects").select("thumbnail, status").eq("slug", slug).maybeSingle();
+        if (error) return sendJson(res, 503, { error: "Unavailable." });
+        if (!data || data.status !== "published" || !data.thumbnail) {
+          invalidatePublicCache(slug);
+          return sendJson(res, 404, { error: "Not found." });
+        }
+        entry = parseThumbData(data.thumbnail);
+        if (!entry) return sendJson(res, 404, { error: "Not found." });
+        putThumbCache(slug, entry);
+      } else {
+        thumbCache.delete(slug);
+        thumbCache.set(slug, entry);
+      }
+      const etag = `"${entry.hash}"`;
+      const cc = reqV && reqV === entry.hash
+        ? "public, max-age=31536000, s-maxage=31536000, immutable"
+        : "public, max-age=300, s-maxage=3600, stale-while-revalidate=86400";
+      if (req.headers["if-none-match"] === etag) {
+        res.writeHead(304, { ...SEC_HEADERS, "Cache-Control": cc, ETag: etag });
+        return res.end();
+      }
+      res.writeHead(200, { ...SEC_HEADERS, "Content-Type": entry.mime, "Cache-Control": cc, ETag: etag, "Content-Length": entry.buf.length });
+      return res.end(entry.buf);
+    }
+
+    if (req.method === "GET" && (m = pathname.match(/^\/api\/profile\/([^/]+)$/))) {
+      const handle = decodeURIComponent(m[1]).trim().toLowerCase();
+      if (!handle || !adminDb) return sendJson(res, 404, { error: "Not found." });
+      const payload = await pubCache.get(`prof:${handle}`, async () => {
+        const [sRes, gRes] = await Promise.all([
+          adminDb.rpc("get_channel_summary", { p_handle: handle }),
+          adminDb.rpc("get_published_games", { p_handle: handle, p_limit: 48, p_offset: 0 }),
+        ]);
+        const row = !sRes.error ? (Array.isArray(sRes.data) ? sRes.data[0] : sRes.data) : null;
+        if (!row?.id) return null;
+        return makePayload({
+          profile: {
+            id: row.id,
+            handle: row.handle,
+            avatar_color: row.avatar_color || "",
+            history_public: Boolean(row.history_public),
+            games_count: Number(row.games_count || 0),
+            followers_count: Number(row.followers_count || 0),
+            following_count: Number(row.following_count || 0),
+            is_following: false,
+          },
+          games: !gRes.error ? rewriteGamesThumbs(gRes.data) : [],
+        });
+      });
+      return payload ? sendCachedPayload(req, res, payload, PUB_CC) : sendJson(res, 404, { error: "Not found." });
+    }
+
     if (req.method === "GET" && (m = pathname.match(/^\/api\/play\/([^/]+)\/social$/))) {
       const slug = decodeURIComponent(m[1]).trim().toLowerCase();
       if (!slug || !adminDb) return sendJson(res, 404, { error: "Not found." });
@@ -224,7 +442,15 @@ const server = http.createServer(async (req, res) => {
         adminDb.rpc("get_project_comments", { p_project_id: proj.id, p_limit: 40, p_offset: 0 }),
         wantBoard ? adminDb.rpc("get_project_leaderboard", { p_project_id: proj.id, p_limit: 20 }) : Promise.resolve({ error: null, data: [] }),
       ]);
-      return sendJson(res, 200, { comments: !cRes.error && Array.isArray(cRes.data) ? cRes.data : [], leaderboard: wantBoard && !bRes.error && Array.isArray(bRes.data) ? bRes.data : [] }, { "Cache-Control": "public, max-age=0, s-maxage=5, stale-while-revalidate=15" });
+      return sendCachedPayload(
+        req,
+        res,
+        makePayload({
+          comments: !cRes.error && Array.isArray(cRes.data) ? cRes.data : [],
+          leaderboard: wantBoard && !bRes.error && Array.isArray(bRes.data) ? bRes.data : [],
+        }),
+        "public, max-age=0, s-maxage=5, stale-while-revalidate=15"
+      );
     }
 
     if (req.method === "POST" && (m = pathname.match(/^\/api\/play\/([^/]+)\/view$/))) {
@@ -244,14 +470,19 @@ const server = http.createServer(async (req, res) => {
     if (req.method === "GET" && (m = pathname.match(/^\/api\/play\/([^/]+)$/))) {
       const slug = decodeURIComponent(m[1]).trim().toLowerCase();
       if (!slug || !adminDb) return sendJson(res, 404, { error: "Not found." });
-      const { data, error } = await adminDb.rpc("get_playable_game", { p_slug: slug });
-      if (error || !data || data.status !== "published") return sendJson(res, 404, { error: "Not found." });
-      return sendJson(
-        res,
-        200,
-        { game: { ...data, scenes: (data.scenes || []).map((s) => ({ ...s, code: decodeStored("scene", s.code) })), assets: (data.assets || []).map((a) => ({ ...a, content: decodeStored(a.kind, a.content) })) } },
-        { "Cache-Control": "public, max-age=15, s-maxage=60, stale-while-revalidate=300" }
-      );
+      const payload = await pubCache.get(`play:${slug}`, async () => {
+        const { data, error } = await adminDb.rpc("get_playable_game", { p_slug: slug });
+        if (error || !data || data.status !== "published") return null;
+        return makePayload({
+          game: {
+            ...data,
+            thumbnail: "",
+            scenes: (data.scenes || []).map((s) => ({ ...s, code: decodeStored("scene", s.code) })),
+            assets: (data.assets || []).map((a) => ({ ...a, content: decodeStored(a.kind, a.content) })),
+          },
+        });
+      });
+      return payload ? sendCachedPayload(req, res, payload, PUB_CC) : sendJson(res, 404, { error: "Not found." });
     }
 
     if (req.method === "POST" && pathname === "/api/check-handle") {
@@ -278,6 +509,7 @@ const server = http.createServer(async (req, res) => {
         const patch = { handle: result.handle, display_name: result.handle };
         if (typeof body.avatar_color === "string" && /^[a-z0-9_-]{0,24}$/i.test(body.avatar_color)) patch.avatar_color = body.avatar_color.toLowerCase();
         const { data: updated, error } = await adminDb.from("profiles").update(patch).eq("id", uid).select("id, handle, avatar_color").single();
+        if (!error) invalidatePublicCache();
         return error ? sendJson(res, 409, { error: "Not available." }) : sendJson(res, 200, { profile: updated });
       }
       if (body.acceptedTerms !== true) return sendJson(res, 400, { error: "Accept Terms & Privacy to continue." });
