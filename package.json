@@ -7,7 +7,6 @@
   },
   "dependencies": {
     "@aws-amplifygen3/backend-client-js": "1.0.0",
-    "@aws-sdk/client-bedrock-runtime": "3.1184.0",
     "@aws-sdk/credential-providers": "3.1184.0"
   },
   "devDependencies": {

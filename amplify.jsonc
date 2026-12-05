@@ -1,6 +1,14 @@
 {
   "name": "temp",
   "routes": {
+    "/terms": { "to": "/terms.html" },
+    "/privacy": { "to": "/privacy.html" },
+    "/terms-of-service": { "to": "/terms", "status": 301 },
+    "/user-agreement": { "to": "/terms", "status": 301 },
+    "/legal": { "to": "/terms", "status": 301 },
+    "/privacy-policy": { "to": "/privacy", "status": 301 },
+    "/play": { "to": "/index.html" },
+    "/play/*": { "to": "/index.html" },
     "/profile": { "to": "/index.html" },
     "/profile/*": { "to": "/index.html" },
     "/studio": { "to": "/index.html" },
@@ -29,6 +37,18 @@
         "twitter": {
           "clientId": "V2VPZnJyUkZ1ZmNtbWxkTVBubWo6MTpjaQ",
           "clientSecret": "${env:TWITTER_CLIENT_SECRET}"
+        }
+      }
+    }
+  },
+  "env": {
+    "preview": {
+      "backend": {
+        "auth": {
+          "appName": "temp",
+          "emailAndPassword": {
+            "enabled": true
+          }
         }
       }
     }
