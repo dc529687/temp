@@ -56,6 +56,20 @@ export function setActiveGroup(nodes, dataKey, value, attr = "aria-selected") {
 const cssLoads = new Map();
 export function loadCss(href) {
   if (!href) return Promise.resolve();
+  const existing = document.querySelector(`link[rel="stylesheet"][href="${href}"]`);
+  if (existing) {
+    if (existing.sheet) return Promise.resolve();
+    if (!cssLoads.has(href)) {
+      cssLoads.set(
+        href,
+        new Promise((resolve, reject) => {
+          existing.addEventListener("load", resolve, { once: true });
+          existing.addEventListener("error", () => { cssLoads.delete(href); reject(new Error(`Failed to load ${href}`)); }, { once: true });
+        })
+      );
+    }
+    return cssLoads.get(href);
+  }
   if (!cssLoads.has(href)) {
     cssLoads.set(
       href,
@@ -139,7 +153,16 @@ export function renderGameCard(game, opts = {}) {
     el(
       "a",
       { cls: "game-card-thumb", href: playHref, "aria-label": game.name },
-      el("img", { cls: "game-card-img", alt: "", loading: "lazy", decoding: "async", src: game.thumbnail || proceduralCoverUrl() }),
+      el("img", {
+        cls: "game-card-img",
+        alt: "",
+        width: 480,
+        height: 270,
+        loading: opts.eager ? "eager" : "lazy",
+        fetchpriority: opts.eager ? "high" : null,
+        decoding: "async",
+        src: game.thumbnail || proceduralCoverUrl(),
+      }),
       el("span", { cls: "game-dim-pill", text: (game.dimension || "2d").toUpperCase() }),
       el("span", { cls: "game-play-circle", "aria-hidden": "true", html: svgIcon(ICO_PLAY, 16) })
     ),

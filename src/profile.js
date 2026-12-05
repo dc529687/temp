@@ -140,11 +140,17 @@ const $ = (id) => document.getElementById(id);
 const norm = (s) => (s || "").trim().toLowerCase();
 
 export function invalidateProfileCache(...handles) {
-  for (const h of handles) if (h) cache.delete(norm(h));
+  for (const h of handles) {
+    if (!h) continue;
+    const k = norm(h);
+    cache.delete(k);
+    publicGamesCache.delete(k);
+  }
 }
 
 export function clearProfileCache() {
   cache.clear();
+  publicGamesCache.clear();
 }
 
 async function fetchSummary(backend, handle, force = false) {
@@ -353,12 +359,13 @@ function renderGames() {
   const target = tab === "private" ? "private" : tab === "drafts" ? "draft" : "published";
   const items = own ? profileProjects.filter((p) => (p.status || "draft") === target) : profileProjects;
   const frag = document.createDocumentFragment();
-  for (const g of items) {
+  for (let i = 0; i < items.length; i++) {
+    const g = items[i];
     const href = target === "draft" ? `/studio/${encodeURIComponent(g.slug)}` : `/play/${encodeURIComponent(g.slug)}`;
     frag.appendChild(
       renderGameCard(
         { ...g, creator_handle: g.creator_handle || viewedProfile?.handle || "", creator_color: g.creator_color || viewedProfile?.avatar_color || "" },
-        { href }
+        { href, eager: i < 6 }
       )
     );
   }
@@ -481,6 +488,8 @@ async function loadProjectsForProfile(backend, summary, seq, preloadedCatalog = 
   renderGames();
 }
 
+const publicGamesCache = new Map();
+
 export async function openProfile(handle, showView) {
   const seq = ++openSeq;
   viewedProfile = null;
@@ -489,9 +498,56 @@ export async function openProfile(handle, showView) {
   dom.grid.innerHTML = "";
 
   const key = norm(handle);
+  if (!key) return false;
+
+  // Fast public path (zero backend.js download!) when auth is not active yet or viewing as guest
+  if (!ctx.getUser?.()) {
+    const hit = cache.get(key);
+    const gamesHit = publicGamesCache.get(key);
+    if (hit && gamesHit && Date.now() - hit.ts < PROFILE_TTL_MS) {
+      viewedProfile = hit.data;
+      profileProjects = gamesHit;
+      loadedProjectsFor = `pub:${hit.data.handle}`;
+      activeTab = "public";
+      ctx.setViewedProfileId(hit.data.id);
+      renderHeader(hit.data);
+      document.title = hit.data.handle;
+      showView();
+      renderGames();
+      return true;
+    }
+
+    let body = await ctx.consumePrefetch?.(`prof:${key}`);
+    let fallbackToBackend = false;
+    if (!body) {
+      const res = await fetch(`/api/profile/${encodeURIComponent(key)}`).catch(() => null);
+      if (seq !== openSeq) return true;
+      if (res?.ok) body = await res.json().catch(() => null);
+      else if (!res || res.status >= 500) fallbackToBackend = true;
+    }
+    if (seq !== openSeq) return true;
+    if (body?.profile?.id) {
+      const summary = body.profile;
+      const games = Array.isArray(body.games) ? body.games : [];
+      cache.set(key, { data: summary, ts: Date.now() });
+      publicGamesCache.set(key, games);
+      viewedProfile = summary;
+      profileProjects = games;
+      loadedProjectsFor = `pub:${summary.handle}`;
+      activeTab = "public";
+      ctx.setViewedProfileId(summary.id);
+      renderHeader(summary);
+      document.title = summary.handle;
+      showView();
+      renderGames();
+      return true;
+    }
+    if (!fallbackToBackend) return false;
+  }
+
   const myProf = ctx.getProfile?.();
   const likelyOwn = Boolean(ctx.getUser?.() && myProf && norm(myProf.handle) === key);
-  const catPromise = !likelyOwn && key
+  const catPromise = !likelyOwn
     ? fetch(`/api/catalog?handle=${encodeURIComponent(key)}`).then((r) => (r.ok ? r.json() : null)).catch(() => null)
     : null;
 

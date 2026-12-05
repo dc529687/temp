@@ -34,6 +34,7 @@ function warmScript(url) {
 
 const SESSION_FLAG = "has_session";
 const SESSION_UID_KEY = "temp_uid";
+const SESSION_PROF_KEY = "temp_prof";
 const OAUTH_PENDING = "oauth_pending";
 const PENDING_PATH_KEY = "temp_pending_path";
 
@@ -89,8 +90,25 @@ const setFlag = (store, k, on) => {
 };
 const markSession = (on, uid = "") => {
   setFlag(localStorage, SESSION_FLAG, on);
-  try { on && uid ? localStorage.setItem(SESSION_UID_KEY, uid) : localStorage.removeItem(SESSION_UID_KEY); } catch (_) {}
+  try {
+    on && uid ? localStorage.setItem(SESSION_UID_KEY, uid) : localStorage.removeItem(SESSION_UID_KEY);
+    if (!on) localStorage.removeItem(SESSION_PROF_KEY);
+  } catch (_) {}
 };
+const saveCachedProfile = (prof) => {
+  try {
+    if (prof?.handle) localStorage.setItem(SESSION_PROF_KEY, JSON.stringify({ id: prof.id || "", handle: prof.handle, avatar_color: prof.avatar_color || "" }));
+    else localStorage.removeItem(SESSION_PROF_KEY);
+  } catch (_) {}
+};
+const readCachedProfile = () => {
+  try {
+    if (localStorage.getItem(SESSION_FLAG) !== "1") return null;
+    const p = JSON.parse(localStorage.getItem(SESSION_PROF_KEY) || "null");
+    return p?.handle ? { id: String(p.id || ""), handle: String(p.handle), avatar_color: String(p.avatar_color || "") } : null;
+  } catch { return null; }
+};
+let cachedProfile = readCachedProfile();
 const getSessionUid = () => {
   if (state.user?.id) return state.user.id;
   try { return localStorage.getItem(SESSION_FLAG) === "1" ? localStorage.getItem(SESSION_UID_KEY) || "" : ""; } catch { return ""; }
@@ -171,6 +189,8 @@ const ensureAuth = () =>
       onSignedOut: signOutUser,
       onSignedIn: (user, profile) => {
         markSession(true, user?.id || "");
+        saveCachedProfile(profile);
+        cachedProfile = null;
         mods.profile?.clearProfileCache?.();
         state.user = user;
         state.profile = profile;
@@ -200,8 +220,10 @@ const ensureProfile = () =>
       getUser: () => state.user,
       getSessionUid,
       getProfile: () => state.profile,
+      consumePrefetch,
       setProfile: (p) => {
         state.profile = p;
+        saveCachedProfile(p);
         renderAuth();
       },
       setViewedProfileId: (id) => {
@@ -329,7 +351,7 @@ function syncAvatarActive() {
 }
 
 function openAccountMenu(focusFirst = false) {
-  if (!state.profile) return;
+  if (!state.profile && !cachedProfile) return;
   accountMenu.classList.remove("hidden");
   btnHeaderProfile.setAttribute("aria-expanded", "true");
   syncAvatarActive();
@@ -345,6 +367,7 @@ function closeAccountMenu(restoreFocus = false) {
 }
 
 async function toggleFollow(targetId, targetHandle, currentlyFollowing) {
+  if (!state.user && !state.authSettled) await startSessionRestore();
   if (!state.user || !state.profile) {
     savePendingPath(location.pathname + location.search);
     openAuth("login");
@@ -386,7 +409,7 @@ async function loadHomeFeed() {
     homeGrid.innerHTML = "";
     if (!games.length) return;
     const frag = document.createDocumentFragment();
-    for (const g of games) frag.appendChild(renderGameCard(g));
+    for (let i = 0; i < games.length; i++) frag.appendChild(renderGameCard(games[i], { eager: i < 6 }));
     homeGrid.appendChild(frag);
   } catch {
     if (seq === homeSeq) homeGrid.innerHTML = "";
@@ -485,7 +508,7 @@ async function applyRoute(fullPath) {
     const res = await mod.openPlayGame(r.slug);
     if (seq !== routeSeq) return;
     if (res === "pending-auth") {
-      await sessionPromise;
+      await startSessionRestore();
       if (seq !== routeSeq) return;
       if (!(await mod.openPlayGame(r.slug)) && seq === routeSeq) showStateView("not-found");
     } else if (!res) {
@@ -495,7 +518,7 @@ async function applyRoute(fullPath) {
   }
 
   if (r.view === "profile-self") {
-    await sessionPromise;
+    await startSessionRestore();
     if (seq !== routeSeq) return;
     if (state.profile) return navigate(`/profile/${encodeURIComponent(state.profile.handle)}`, { replace: true });
     savePendingPath("/profile");
@@ -521,7 +544,7 @@ async function applyRoute(fullPath) {
       warmScript(PATHS.viewport);
     }
     const studioPreload = ensureStudio().catch(() => null);
-    await sessionPromise;
+    await startSessionRestore();
     if (seq !== routeSeq) return;
     if (!state.user || !state.profile) {
       savePendingPath(u.pathname + u.search);
@@ -558,14 +581,15 @@ function navigate(path, opts = {}) {
 // ---------- Auth State ----------
 function renderAuth() {
   const signedIn = Boolean(state.user && state.profile);
-  if (state.authSettled || signedIn) document.documentElement.classList.remove("has-session");
-  authOut.classList.toggle("hidden", signedIn);
-  authIn.classList.toggle("hidden", !signedIn);
-  if (signedIn) {
-    applyAvatarStyle(headerAvatar, state.profile.handle, state.profile.avatar_color || "");
-    applyAvatarStyle(menuAvatar, state.profile.handle, state.profile.avatar_color || "");
-    menuHandle.textContent = state.profile.handle;
-    menuProfile.href = `/profile/${encodeURIComponent(state.profile.handle)}`;
+  const display = signedIn ? state.profile : !state.authSettled ? cachedProfile : null;
+  if (state.authSettled || display) document.documentElement.classList.remove("has-session");
+  authOut.classList.toggle("hidden", Boolean(display));
+  authIn.classList.toggle("hidden", !display);
+  if (display) {
+    applyAvatarStyle(headerAvatar, display.handle, display.avatar_color || "");
+    applyAvatarStyle(menuAvatar, display.handle, display.avatar_color || "");
+    menuHandle.textContent = display.handle;
+    menuProfile.href = `/profile/${encodeURIComponent(display.handle)}`;
   } else {
     closeAccountMenu();
   }
@@ -574,9 +598,11 @@ function renderAuth() {
 
 async function signOutUser() {
   closeAccountMenu();
+  sessionPromise = Promise.resolve();
   const backend = await getBackend().catch(() => null);
   if (backend) await backend.auth.signOut().catch(() => {});
   markSession(false);
+  cachedProfile = null;
   mods.profile?.clearProfileCache?.();
   mods.studio?.clearStudioCache?.();
   state.user = null;
@@ -596,6 +622,7 @@ async function restoreSession() {
   setOAuthPending(false);
   const backend = await getBackend().catch(() => null);
   if (!backend) {
+    cachedProfile = null;
     state.authSettled = true;
     renderAuth();
     return;
@@ -604,6 +631,7 @@ async function restoreSession() {
   const user = data?.session?.user || null;
   if (!user) {
     markSession(false);
+    cachedProfile = null;
     state.user = null;
     state.profile = null;
     state.authSettled = true;
@@ -615,6 +643,8 @@ async function restoreSession() {
   markSession(true, user.id);
   state.user = user;
   state.profile = await fetchOwnProfile(backend, user.id);
+  saveCachedProfile(state.profile);
+  cachedProfile = null;
   state.authSettled = true;
   renderAuth();
   if (!state.profile) return openAuth("claim-handle");
@@ -639,7 +669,7 @@ document.addEventListener("click", (e) => {
 
 btnHeaderProfile.addEventListener("click", (e) => {
   e.stopPropagation();
-  if (!state.profile) return openAuth("login");
+  if (!state.profile && !cachedProfile) return openAuth("login");
   isAccountMenuOpen() ? closeAccountMenu() : openAccountMenu(e.detail === 0);
 });
 $("menu-logout").addEventListener("click", signOutUser);
@@ -687,11 +717,18 @@ mobileMql.addEventListener("change", () => {
 const initialRoute = parseRoute(location.pathname, location.search);
 if (initialRoute.view !== "home") views.home.classList.add("hidden");
 
-let sessionPromise = Promise.resolve();
+let sessionPromise = null;
+const startSessionRestore = () => (sessionPromise ||= restoreSession());
+const needsImmediateAuth =
+  hasAuthCallback() || initialRoute.view === "studio" || initialRoute.view === "studio-hub" || initialRoute.view === "profile-self";
+
 if (hasSavedSession() || hasAuthCallback()) {
-  sessionPromise = restoreSession();
+  if (cachedProfile) renderAuth();
+  if (needsImmediateAuth) startSessionRestore();
+  else requestAnimationFrame(() => setTimeout(startSessionRestore, 0));
 } else {
   state.authSettled = true;
+  sessionPromise = Promise.resolve();
   renderAuth();
 }
 

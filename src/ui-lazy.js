@@ -3,6 +3,13 @@
  */
 import { el } from "./ui.js";
 
+if (typeof document !== "undefined" && typeof __LAZY_CSS__ === "string" && __LAZY_CSS__ && !document.getElementById("ui-lazy-css")) {
+  const st = document.createElement("style");
+  st.id = "ui-lazy-css";
+  st.textContent = __LAZY_CSS__;
+  document.head.appendChild(st);
+}
+
 export const ICO_HEART = '<path d="M8 13.5L2.4 8.2A3.6 3.6 0 0 1 7.6 3.2L8 3.6L8.4 3.2A3.6 3.6 0 0 1 13.6 8.2L8 13.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>';
 export const ICO_COMMENT = '<path d="M2.5 3.5H13.5V10.8H6.5L3.5 13.2V10.8H2.5V3.5Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>';
 export const ICO_REMIX = '<circle cx="4.5" cy="3.5" r="1.8" stroke="currentColor" stroke-width="1.4"/><circle cx="11.5" cy="3.5" r="1.8" stroke="currentColor" stroke-width="1.4"/><circle cx="8" cy="12.5" r="1.8" stroke="currentColor" stroke-width="1.4"/><path d="M4.5 5.3V7C4.5 8.2 5.4 9 6.6 9H9.4C10.6 9 11.5 8.2 11.5 7V5.3M8 9V10.7" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>';
