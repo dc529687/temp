@@ -1,0 +1,120 @@
+/* Lazy-loaded styles for /profile/:handle */
+.h-btn-sm { height: 28px; padding: 0 10px; font-size: 12px; border-radius: 7px; }
+.avatar-lg { width: 68px; height: 68px; border-radius: 16px; font-size: 26px; }
+
+.profile-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 20px;
+  padding-bottom: 24px;
+  margin-bottom: 24px;
+  border-bottom: 1px solid var(--line);
+}
+.profile-identity { display: flex; align-items: center; gap: 18px; min-width: 0; }
+.profile-meta { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.profile-meta h1 { margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -.025em; }
+.profile-stats { display: flex; align-items: center; flex-wrap: wrap; gap: 16px; font-variant-numeric: tabular-nums; }
+.profile-actions { display: flex; align-items: center; gap: 8px; }
+
+.stat-link, .stat-static { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; color: var(--text-muted); }
+.stat-link { border: none; background: transparent; min-height: 28px; padding: 4px 6px; margin: -4px -6px; border-radius: 6px; font: inherit; cursor: pointer; }
+.stat-link strong, .stat-static strong { color: var(--text); font-weight: 600; }
+.stat-link:hover span { color: var(--text); text-decoration: underline; }
+
+.profile-tabs { display: flex; align-items: center; gap: 4px; margin-bottom: 18px; border-bottom: 1px solid var(--line); }
+.profile-tab {
+  position: relative;
+  height: 36px;
+  padding: 0 14px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font: 500 13px/1 inherit;
+  cursor: pointer;
+  transition: color .12s;
+}
+.profile-tab:hover, .profile-tab.active { color: var(--text); }
+.profile-tab.active { font-weight: 600; }
+.profile-tab.active::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; background: var(--text); border-radius: 2px 2px 0 0; }
+
+/* Edit Profile & Follows Modal */
+.edit-avatar-row { display: flex; align-items: center; gap: 16px; padding: 4px 0 6px; }
+.color-grid { display: grid; grid-template-columns: repeat(4, 28px); gap: 8px; }
+.color-swatch {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 99px;
+  border: 2px solid rgba(255, 255, 255, .14);
+  cursor: pointer;
+  transition: transform .12s, border-color .12s, box-shadow .12s;
+}
+.color-swatch:hover { transform: scale(1.08); border-color: rgba(255, 255, 255, .5); }
+.color-swatch.active { border-color: #fff; box-shadow: 0 0 0 2px var(--chrome), 0 0 0 4px var(--accent); }
+
+.follows-card { max-width: 400px; }
+.follows-modal-head { padding-bottom: 12px; margin-bottom: 12px; border-bottom: 1px solid var(--line); }
+.follows-scroll { min-height: 96px; max-height: 360px; overflow-y: auto; }
+.row-list { display: flex; flex-direction: column; gap: 8px; }
+.follow-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--stage);
+  border: 1px solid var(--line);
+}
+.follow-user { display: flex; align-items: center; gap: 10px; font-weight: 500; min-width: 0; flex: 1 1 auto; }
+.follow-user:hover { color: #fff; }
+
+/* History & Analytics */
+.history-wrap, .analytics-wrap { display: flex; flex-direction: column; gap: 16px; }
+.history-bar { display: flex; align-items: center; justify-content: flex-end; }
+.hist-info { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.hist-title-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.hist-creator { font-size: 12px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hist-best { color: #fde047 !important; font-weight: 600; }
+.hist-when { color: var(--text-muted); }
+
+.an-kpis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.an-kpi, .an-chart-card { padding: 14px 16px; border-radius: 11px; background: var(--chrome); border: 1px solid var(--line); display: flex; flex-direction: column; }
+.an-kpi { gap: 8px; }
+.an-kpi-top { display: flex; align-items: center; gap: 7px; font-size: 12px; font-weight: 500; color: var(--text-muted); }
+.an-kpi-val { font-size: 24px; font-weight: 700; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+.an-chart-card { gap: 12px; }
+.an-chart-head { display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.an-bars { height: 110px; display: grid; grid-template-columns: repeat(14, minmax(0, 1fr)); gap: 6px; align-items: end; }
+.an-bar-col { height: 100%; display: flex; align-items: flex-end; }
+.an-bar { width: 100%; border-radius: 4px 4px 2px 2px; background: var(--elevated); transition: background .12s; }
+.an-bar.is-active { background: var(--accent); }
+.an-bar-col:hover .an-bar { background: #7aa8ff; }
+
+.an-games-list { display: flex; flex-direction: column; gap: 8px; }
+.an-game-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--chrome);
+  border: 1px solid var(--line);
+  transition: border-color .12s, background .12s;
+}
+.an-game-row:hover { background: var(--elevated); border-color: var(--line-hover); }
+.an-game-thumb { width: 64px; aspect-ratio: 16 / 9; border-radius: 6px; object-fit: cover; background: var(--stage); border: 1px solid var(--line); flex: 0 0 auto; }
+.an-game-info { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 8px; }
+.an-game-name { font-size: 13.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.an-game-status { padding: 1px 6px; border-radius: 5px; background: var(--stage); border: 1px solid var(--line-strong); font-size: 11px; color: var(--text-muted); flex: 0 0 auto; }
+.an-game-stats { display: flex; align-items: center; gap: 14px; font-size: 12px; color: var(--text-muted); font-variant-numeric: tabular-nums; flex: 0 0 auto; }
+.an-game-stats span { display: inline-flex; align-items: center; gap: 4px; }
+
+@media (max-width: 767px) {
+  .avatar-lg { width: 56px; height: 56px; font-size: 22px; }
+  .an-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .an-game-stats { gap: 9px; }
+}
